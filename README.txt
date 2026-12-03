@@ -1,3 +1,40 @@
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install scikit-learn pandas docplex
+
+Solving also requires a CP Optimizer executable discoverable by DOcplex.
+Alternatively, pass its path to solve(execfile="/path/to/cpoptimizer").
+
+Individual counterfactuals (paper.tex, Section 2)
+
+from individual_counterfactuals import IndividualCounterfactuals
+
+# X contains only integer features, without the class label.
+# For binary features, explicitly allow 0 and 1 at each coordinate.
+explainer = IndividualCounterfactuals(
+    "examples/1/solution.solve", X, feature_domains=[{0, 1}] * len(X)
+)
+result = explainer.solve(time_limit=10)
+print(result["status"], result["changed_count"])
+print(result["counterfactual_input"])
+print(result["changes"])
+
+The saved network remains fixed. Each changed input coordinate costs one.
+Supply one finite integer domain per feature, containing its original value:
+{X[i]} makes feature i immutable; (0, 2) allows only 0 and 2; range(0, 3)
+allows 0, 1, and 2. Unit-step ranges are stored compactly. Continuous values
+and fixed-point input_decimals networks are not supported.
+
+Results include original_input, counterfactual_input, both predictions,
+changed_count, and changes with zero-based feature indices and old/new values.
+They also include the solver version, objective bound, timing, memory, and
+search/stop status. Optimal certifies the minimum number of changed features;
+Feasible returns a valid incumbent without that guarantee. Infeasible means
+no flip exists within the supplied domains. An interrupted search with no
+solution is not an infeasibility proof. Counterfactual fields are None when
+no solution is available.
+
+Weight counterfactuals remain available through counterfactual_explanation.Explainer.
+
+Tests:
+python -m unittest -v test_counterfactual_explanation test_individual_counterfactuals

@@ -9,19 +9,22 @@
 
 \begin{document}
 \begin{center}
-    {\Large\bfseries Counterfactual Explanation by Weight Changes}\\[4pt]
-    A succinct constraint programming model
+    {\Large\bfseries Counterfactual Explanations with Constraint Programming}\\[4pt]
+    Succinct models for weight and input changes
 \end{center}
+
+\section{Counterfactual Explanations by Weight Changes}
 
 \textbf{Goal.}
 For one fixed input, flip the prediction of a trained neural network by changing
 as few weight entries as possible. The input, architecture, and all biases remain fixed.
 
 \textbf{Given.}
-A binary network with layers $0,\ldots,L$, widths $n_0,\ldots,n_L$ and $n_L=1$;
+A threshold network with layers $0,\ldots,L$, widths $n_0,\ldots,n_L$ and $n_L=1$;
 original weights $\bar w^\ell_{kj}\in\{-1,0,1\}$; integer biases $\bar b^\ell_j$;
-and one integer feature vector $x$. Let $y_0=f_{\bar w,\bar b}(x)\in\{0,1\}$ be the
-original prediction, which need not equal the example's true label.
+and one integer feature vector $x\in\mathbb{Z}^{n_0}$.
+Let $y_0=f_{\bar w,\bar b}(x)\in\{0,1\}$ be the original binary prediction,
+which need not equal the example's true label.
 An edge $(\ell,k,j)$ connects neuron $k$ in layer $\ell-1$ to neuron $j$ in layer $\ell$.
 
 \textbf{Decision variables.}
@@ -61,5 +64,68 @@ the modified weights; (4) enforces a different prediction. Hence an optimal solu
 is a prediction flip with the minimum number of changed weights. No constraints
 are imposed on other examples. A time-limited feasible solution is a valid flip,
 but is minimum only if optimality is proved.
+
+\clearpage
+\section{Individual Counterfactual Explanations}
+\label{sec:individual-counterfactuals}
+
+\textbf{Goal.}
+Given a fixed trained network and one fixed input $x$, find an input $x'$ with
+a different prediction while minimizing the number of changed features.
+
+\textbf{Given.}
+Load the architecture, weights $\bar w^\ell_{kj}\in\{-1,0,1\}$, and integer
+biases $\bar b^\ell_j$ from the solution file and keep them fixed. Use the
+threshold network and activation convention defined above. Given an integer
+feature vector $x\in\mathbb{Z}^{n_0}$, compute
+$y_0=f_{\bar w,\bar b}(x)\in\{0,1\}$.
+For each input coordinate $i=1,\ldots,n_0$, supply a finite admissible domain
+$D_i\subset\mathbb{Z}$ containing $x_i$; an immutable feature has $D_i=\{x_i\}$.
+These domains are part of the explanation problem and are not determined by
+the network weights.
+
+\textbf{Decision variables.}
+For every input coordinate and every non-input neuron,
+\[
+ x'_i\in D_i,\qquad z_i\in\{0,1\},\qquad
+ a'^{\ell}_j\in\{-1,1\}.
+\]
+Here $z_i$ indicates whether feature $i$ changes. Set $a'^0_i=x'_i$.
+
+\textbf{Constraints.}
+For $\ell=1,\ldots,L$, $j=1,\ldots,n_\ell$, and $i=1,\ldots,n_0$,
+\begin{align}
+ s'^{\ell}_j &:= \sum_{k=1}^{n_{\ell-1}}\bar w^{\ell}_{kj}a'^{\ell-1}_k
+                  +\bar b^{\ell}_j, \label{eq:individual-score}\\
+ a'^{\ell}_j=1 &\iff s'^{\ell}_j\geq 0, \label{eq:individual-activation}\\
+ z_i=1 &\iff x'_i\neq x_i, \label{eq:individual-change}\\
+ \hat y' &=\frac{a'^L_1+1}{2}=1-y_0. \label{eq:individual-flip}
+\end{align}
+All weights in \eqref{eq:individual-score} are constants. A zero score gives
+activation $+1$; a negative integer score gives activation $-1$.
+
+\textbf{Objective.}
+\begin{equation}
+ \min\ \sum_{i=1}^{n_0}z_i.
+ \label{eq:individual-objective}
+\end{equation}
+The sum equals $\|x'-x\|_0=\bigl|\{i:x'_i\neq x_i\}\bigr|$.
+Each changed input coordinate costs one, regardless of the size of its change.
+
+\textbf{Procedure and meaning.}
+Load the network, evaluate $x$, build the model above, and solve it. Return
+$x'$, its prediction, and the changed coordinates.
+Every feasible solution is an admissible prediction flip, and every admissible
+flip extends to a solution whose objective is exactly its number of changed
+features. Thus a proved optimum is an individual counterfactual explanation
+with the fewest changed features. Proven infeasibility means no such input
+exists within the supplied domains; a time-limited feasible solution need not
+be minimum.
+
+\textbf{Example.}
+Let $f(u)=1$ iff $u_1+u_2-3\geq0$, with integer domains
+$D_1=D_2=\{0,1,2,3\}$ and $x=(3,3)$.
+Changing only one feature leaves a nonnegative score and prediction $1$.
+The counterfactual $x'=(1,1)$ predicts $0$ and requires the minimum of two changes.
 
 \end{document}
