@@ -250,7 +250,7 @@ class IndividualCounterfactualTests(unittest.TestCase):
 
     def test_supplied_anneal_network_returns_verified_input_and_stays_fixed(self):
         root = Path(__file__).resolve().parent
-        path = root / "examples" / "1" / "solution.solve"
+        path = root / "examples" / "anneal" / "solution.solve"
         data = root / "data" / "streed" / "anneal.csv"
         if not path.is_file() or not data.is_file():
             self.skipTest("The supplied Anneal network and dataset are needed")

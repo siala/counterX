@@ -5,6 +5,22 @@ python -m pip install scikit-learn pandas docplex
 Solving also requires a CP Optimizer executable discoverable by DOcplex.
 Alternatively, pass its path to solve(execfile="/path/to/cpoptimizer").
 
+Dataset notebooks
+
+Each CSV in data/streed has examples/<dataset>/<dataset>.ipynb and its own
+example.key, copied from the Anneal settings. Use nn2/.venv (or set NN2_ROOT)
+and run the notebook from its folder or the project root.
+The first run saves that dataset's trained network to solution.solve. Later
+runs preserve it unless SAVE_TRAINED_SOLUTION is set to True.
+Every notebook evaluates weight counterfactuals on the full training and test
+sets, and individual counterfactuals on the full test set, with the same text
+statistics and three final distribution plots as the Anneal pipeline.
+
+Run all dataset notebooks sequentially and save their outputs in place:
+./examples/run_all_notebooks.sh
+Use --dry-run to list the execution order. The script stops on the first error.
+Set PYTHON=/path/to/python or NN2_ROOT=/path/to/nn2 to override the environment.
+
 Individual counterfactuals (paper.tex, Section 2)
 
 from individual_counterfactuals import IndividualCounterfactuals
@@ -12,7 +28,7 @@ from individual_counterfactuals import IndividualCounterfactuals
 # X contains only integer features, without the class label.
 # For binary features, explicitly allow 0 and 1 at each coordinate.
 explainer = IndividualCounterfactuals(
-    "examples/1/solution.solve", X, feature_domains=[{0, 1}] * len(X)
+    "examples/anneal/solution.solve", X, feature_domains=[{0, 1}] * len(X)
 )
 result = explainer.solve(time_limit=10)
 print(result["status"], result["changed_count"])

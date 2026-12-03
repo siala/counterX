@@ -2,7 +2,7 @@
 
 Usage:
     explainer = IndividualCounterfactuals(
-        "examples/1/solution.solve", x, feature_domains=[{0, 1}] * len(x)
+        "examples/anneal/solution.solve", x, feature_domains=[{0, 1}] * len(x)
     )
     result = explainer.solve(time_limit=10)
     x_prime = result["counterfactual_input"]

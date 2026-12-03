@@ -1,7 +1,7 @@
 """Flip one prediction by changing as few ternary network weights as possible.
 
 Usage:
-    explainer = Explainer("examples/1/solution.solve", x)
+    explainer = Explainer("examples/anneal/solution.solve", x)
     result = explainer.solve(time_limit=10)
 
 The solution is nn2 JSON. Input features and biases stay fixed. Only binary,

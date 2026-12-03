@@ -145,7 +145,7 @@ class CounterfactualTests(unittest.TestCase):
 
     def test_supplied_anneal_example_has_exactly_one_edit(self):
         root = Path(__file__).resolve().parent
-        solution_path = root / "examples" / "1" / "solution.solve"
+        solution_path = root / "examples" / "anneal" / "solution.solve"
         dataset_path = root / "data" / "streed" / "anneal.csv"
         if not solution_path.is_file() or not dataset_path.is_file():
             self.skipTest("Local Anneal data and supplied solution are needed for this integration check")
