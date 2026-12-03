@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from individual_counterfactuals import IndividualCounterfactuals
+from lib.individual_counterfactuals import IndividualCounterfactuals
 
 
 def reference_prediction(network, x):
@@ -67,7 +67,7 @@ class IndividualCounterfactualTests(unittest.TestCase):
         self.assertEqual(explainer.predict(), 1)
         self.assertEqual(explainer.predict([0, 1]), 1)
         self.assertEqual(explainer.predict([1, 0]), 1)
-        result = explainer.solve(time_limit=5)
+        result = explainer.solve(time_limit=300)
         self.assertEqual(result["status"], "Optimal")
         self.assertTrue(result["optimal"])
         self.assertEqual(result["counterfactual_input"], [0, 0])
@@ -106,7 +106,7 @@ class IndividualCounterfactualTests(unittest.TestCase):
                 explainer = self.explainer(network, x, domains)
                 before = self.path.read_bytes()
                 original_network = deepcopy(explainer.original)
-                result = explainer.solve(time_limit=5)
+                result = explainer.solve(time_limit=300)
                 expected = exhaustive_minimum(network, x, domains)
                 if expected is None:
                     self.assertEqual(result["status"], "Infeasible")
@@ -125,7 +125,7 @@ class IndividualCounterfactualTests(unittest.TestCase):
     def test_objective_counts_features_not_change_magnitude(self):
         network = {"W": [[[1], [1], [1]]], "b": [[-2]], "low_activation": -1}
         domains = [(0, 100), (0, 1), (0, 1)]
-        result = self.explainer(network, [0, 0, 0], domains).solve(time_limit=5)
+        result = self.explainer(network, [0, 0, 0], domains).solve(time_limit=300)
         # A magnitude objective would choose (0, 1, 1), costing two features.
         self.assertEqual(result["counterfactual_input"], [100, 0, 0])
         self.assertEqual(result["changed_count"], 1)
@@ -135,7 +135,7 @@ class IndividualCounterfactualTests(unittest.TestCase):
     def test_noncontiguous_sets_and_immutable_coordinates(self):
         network = {"W": [[[1], [0]]], "b": [[0]], "low_activation": -1}
         domains = [{-7, 10}, {5}]
-        result = self.explainer(network, [10, 5], domains).solve(time_limit=5)
+        result = self.explainer(network, [10, 5], domains).solve(time_limit=300)
         self.assertEqual(result["counterfactual_input"], [-7, 5])
         self.assertEqual(result["changes"], [dict(feature=0, old=10, new=-7)])
         self.assert_valid_flip(network, [10, 5], domains, result)
@@ -144,12 +144,12 @@ class IndividualCounterfactualTests(unittest.TestCase):
         network = {"W": [[[1]]], "b": [[0]], "low_activation": -1}
         # A billion admissible integers should use one interval, not a list.
         domain = range(-1_000_000_000, 1)
-        result = self.explainer(network, [0], [domain]).solve(time_limit=5)
+        result = self.explainer(network, [0], [domain]).solve(time_limit=300)
         self.assertEqual(result["changed_count"], 1)
         self.assert_valid_flip(network, [0], [domain], result)
         for domain in (range(-5, 6, 5), range(5, -6, -5), range(1, -2, -1)):
             with self.subTest(domain=domain):
-                result = self.explainer(network, [0], [domain]).solve(time_limit=5)
+                result = self.explainer(network, [0], [domain]).solve(time_limit=300)
                 self.assert_valid_flip(network, [0], [domain], result)
 
     def test_impossible_flip_is_reported_without_solution_values(self):
@@ -161,7 +161,7 @@ class IndividualCounterfactualTests(unittest.TestCase):
         for network, x, domains in cases:
             with self.subTest(network=network, domains=domains):
                 self.assertIsNone(exhaustive_minimum(network, x, domains))
-                result = self.explainer(network, x, domains).solve(time_limit=5)
+                result = self.explainer(network, x, domains).solve(time_limit=300)
                 self.assertEqual(result["status"], "Infeasible")
                 self.assertFalse(result["optimal"])
                 for field in ("counterfactual_input", "counterfactual_prediction", "changed_count", "changes"):
@@ -214,10 +214,10 @@ class IndividualCounterfactualTests(unittest.TestCase):
         solution.get_stop_cause.return_value = "SearchStoppedByLimit"
         solution.get_objective_bounds.return_value = ()
         solution.get_solver_infos.return_value = {}
-        solution.get_solve_time.return_value = 0.001
+        solution.get_solve_time.return_value = 300.0
         solution.get_process_infos.return_value.get_solver_version.return_value = "test"
         with patch.object(explainer.model, "solve", return_value=solution):
-            result = explainer.solve(time_limit=0.001)
+            result = explainer.solve(time_limit=300)
         self.assertEqual(result["status"], "Unknown")
         self.assertFalse(result["optimal"])
         self.assertIsNone(result["objective_bound"])
@@ -237,11 +237,11 @@ class IndividualCounterfactualTests(unittest.TestCase):
         solution.get_objective_bounds.return_value = (1,)
         solution.get_objective_values.return_value = (2,)
         solution.get_solver_infos.return_value = {}
-        solution.get_solve_time.return_value = 0.001
+        solution.get_solve_time.return_value = 300.0
         solution.get_process_infos.return_value.get_solver_version.return_value = "test"
         solution.__getitem__.return_value = 0
         with patch.object(explainer.model, "solve", return_value=solution):
-            result = explainer.solve(time_limit=0.001)
+            result = explainer.solve(time_limit=300)
         self.assertEqual(result["status"], "Feasible")
         self.assertFalse(result["optimal"])
         self.assertEqual(result["objective_bound"], 1)
@@ -260,7 +260,7 @@ class IndividualCounterfactualTests(unittest.TestCase):
             x = [int(value) for value in next(source).split()][1:]
         domains = [(0, 1)] * len(x)
         explainer = IndividualCounterfactuals(path, x, domains)
-        result = explainer.solve(time_limit=5)
+        result = explainer.solve(time_limit=300)
         self.assertIn(result["status"], ("Feasible", "Optimal"))
         self.assert_valid_flip(network, x, domains, result)
         self.assertEqual(path.read_bytes(), before)

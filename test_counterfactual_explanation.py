@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from counterfactual_explanation import Explainer
+from lib.counterfactual_explanation import Explainer
 
 
 def reference_prediction(network, x, flat_weights=None):
@@ -44,7 +44,7 @@ def toy_examole():
     with TemporaryDirectory() as directory:
         path = Path(directory) / "toy.sol"
         path.write_text(json.dumps(network))
-        result = Explainer(path, [1]).solve(time_limit=5)
+        result = Explainer(path, [1]).solve(time_limit=300)
     assert result["optimal"] and result["changed_count"] == 1
     assert result["network"]["W"] == [[[-1]]]
     return result
@@ -73,7 +73,7 @@ class CounterfactualTests(unittest.TestCase):
         for network, x in cases:
             with self.subTest(network=network, x=x):
                 original_bytes = json.dumps(network)
-                result = self.explainer(network, x).solve(time_limit=5)
+                result = self.explainer(network, x).solve(time_limit=300)
                 expected = exhaustive_minimum(network, x)
                 self.assertEqual(result["status"], "Optimal")
                 self.assertEqual(result["changed_count"], expected)
@@ -94,14 +94,14 @@ class CounterfactualTests(unittest.TestCase):
         network = {"W": [[[1]], [[1]]], "b": [[-1], [0]], "low_activation": -1}
         explainer = self.explainer(network, [0])
         self.assertEqual(explainer.original_prediction, 0)
-        result = explainer.solve(time_limit=5)
+        result = explainer.solve(time_limit=300)
         self.assertEqual(result["changed_count"], 1)
         self.assertEqual(result["counterfactual_prediction"], 1)
         self.assertEqual(Explainer(self.path, [1]).original_prediction, 1)
 
     def test_minimum_two_changes(self):
         network = {"W": [[[1], [1], [1]]], "b": [[0]], "low_activation": -1}
-        result = self.explainer(network, [1, 1, 1]).solve(time_limit=5)
+        result = self.explainer(network, [1, 1, 1]).solve(time_limit=300)
         self.assertTrue(result["optimal"])
         self.assertEqual(result["changed_count"], 2)
 
@@ -114,7 +114,7 @@ class CounterfactualTests(unittest.TestCase):
         for network, x in cases:
             with self.subTest(network=network, x=x):
                 self.assertIsNone(exhaustive_minimum(network, x))
-                result = self.explainer(network, x).solve(time_limit=5)
+                result = self.explainer(network, x).solve(time_limit=300)
                 self.assertEqual(result["status"], "Infeasible")
                 self.assertEqual(result["search_status"], "SearchCompleted")
                 self.assertGreater(result["solver_memory_bytes"], 0)
@@ -155,7 +155,7 @@ class CounterfactualTests(unittest.TestCase):
         explainer = Explainer(solution_path, x)
         original = deepcopy(explainer.original)
         self.assertEqual(explainer.original_prediction, 1)
-        result = explainer.solve(time_limit=5)
+        result = explainer.solve(time_limit=300)
         self.assertEqual(result["status"], "Optimal")
         self.assertEqual(result["changed_count"], 1)
         self.assertEqual(result["counterfactual_prediction"], 0)

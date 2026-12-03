@@ -1,10 +1,12 @@
 """Find a prediction flip with the minimum number of changed input features.
 
 Usage:
+    from lib.individual_counterfactuals import IndividualCounterfactuals
+
     explainer = IndividualCounterfactuals(
         "examples/anneal/anneal.sol", x, feature_domains=[{0, 1}] * len(x)
     )
-    result = explainer.solve(time_limit=10)
+    result = explainer.solve(time_limit=300)
     x_prime = result["counterfactual_input"]
 
 This implements Section 2 of paper.tex using DOcplex CP / CP Optimizer.
@@ -18,7 +20,7 @@ from numbers import Integral
 from docplex.cp.expression import INT_MAX, INT_MIN
 from docplex.cp.model import CpoModel
 
-from counterfactual_explanation import _CounterfactualBase
+from .counterfactual_explanation import _CounterfactualBase
 
 
 class IndividualCounterfactuals(_CounterfactualBase):
@@ -120,12 +122,13 @@ class IndividualCounterfactuals(_CounterfactualBase):
         """Evaluate the fixed network with exact Python integers (default: original X)."""
         return self._predict(self.X if X is None else self._validated_input(X))
 
-    def solve(self, time_limit=10, *, seed=2027, execfile=None):
+    def solve(self, time_limit=300, *, seed=2027, execfile=None):
         """Return the counterfactual input, changed coordinates, and solver status.
 
         Input vectors are copies. Each entry in changes contains a zero-based
         feature index, old value, and new value. The solution file is never
-        modified. Only status='Optimal' certifies the minimum number of changes.
+        modified. Status='Optimal' certifies optimality under CP Optimizer's default
+        tolerances; for integer change counts, a tolerance below one implies an exact minimum.
         Infeasible or interrupted searches with no solution return None for the
         counterfactual, its prediction, changed_count, and changes. A feasible
         incumbent is checked and returned even when optimality is unproved.

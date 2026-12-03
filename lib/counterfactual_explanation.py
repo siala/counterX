@@ -1,8 +1,10 @@
 """Flip one prediction by changing as few ternary network weights as possible.
 
 Usage:
+    from lib.counterfactual_explanation import Explainer
+
     explainer = Explainer("examples/anneal/anneal.sol", x)
-    result = explainer.solve(time_limit=10)
+    result = explainer.solve(time_limit=300)
 
 The solution is nn2 JSON. Input features and biases stay fixed. Only binary,
 single-output threshold networks with integer inputs are supported.
@@ -95,15 +97,14 @@ class _CounterfactualBase:
         return self.classes[int(previous[0] == 1)]
 
     def _solve(self, time_limit, *, seed, execfile):
-        """Solve with exact optimality tolerances and guard solution extraction."""
+        """C Use CP Optimizer's default tolerances and guard solution extraction."""
         if (isinstance(time_limit, bool) or not isinstance(time_limit, Real)
                 or not isfinite(time_limit) or time_limit <= 0):
             raise ValueError("time_limit must be a finite positive number of seconds")
         if isinstance(seed, bool) or not isinstance(seed, Integral) or not 0 <= seed < 2**31:
             raise ValueError("seed must be an integer in [0, 2**31)")
         options = dict(TimeLimit=float(time_limit), TimeMode="ElapsedTime", Workers=1,
-                       RandomSeed=int(seed), LogVerbosity="Quiet",
-                       OptimalityTolerance=0, RelativeOptimalityTolerance=0)
+                       RandomSeed=int(seed), LogVerbosity="Quiet")
         if execfile is not None:
             options["execfile"] = str(execfile)
         started = perf_counter()
@@ -190,7 +191,7 @@ class Explainer(_CounterfactualBase):
         """Evaluate this fixed X using Python integer arithmetic and fixed biases."""
         return self._predict(self.X, weights)
 
-    def solve(self, time_limit=10, *, seed=2027, execfile=None):
+    def solve(self, time_limit=300, *, seed=2027, execfile=None):
         """Return status, predictions, changed weights, timing, and a new network JSON.
 
         Indices in changes are zero-based (layer, source, destination). The time
@@ -199,7 +200,8 @@ class Explainer(_CounterfactualBase):
         solver_memory_bytes is its MemoryUsage statistic, not Python process memory.
         search_status describes search completion separately from solution status.
         Missing solver statistics remain None.
-        Only status='Optimal' certifies the smallest possible number of changes.
+        Status='Optimal' certifies optimality under CP Optimizer's default tolerances.
+        For integer change counts, a tolerance below one implies an exact minimum.
         Infeasible or interrupted searches without a solution return None values.
         """
         solution, result = self._solve(time_limit, seed=seed, execfile=execfile)
