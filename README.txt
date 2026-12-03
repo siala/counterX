@@ -18,6 +18,9 @@ the test set exceeds 1,000 rows, both use a sample of exactly 1,000, stratified
 by true class without replacement (seed 2027); otherwise they use every test row.
 Training and predictive-accuracy evaluation still use the full splits. Text
 statistics and plots summarize the rows evaluated by each counterfactual method.
+The final cell saves the three plots, one per page, to
+examples/<dataset>/<dataset>_counterfactual_plots.pdf. Rerunning the cell replaces
+that PDF without rerunning the counterfactual evaluations.
 
 Run all dataset notebooks with up to 8 in parallel and save outputs in place:
 ./examples/run_all_notebooks.sh
