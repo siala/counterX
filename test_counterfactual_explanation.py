@@ -1,0 +1,182 @@
+"""Small exact oracles for the weight-counterfactual CP model.
+
+Run: .venv/bin/python -m unittest -v test_counterfactual_explanation
+"""
+
+from copy import deepcopy
+from itertools import product
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from counterfactual_explanation import Explainer
+
+
+def reference_prediction(network, x, flat_weights=None):
+    """Scalar mathematical evaluation, independent of Explainer.predict()."""
+    weights = iter(flat_weights) if flat_weights is not None else iter(
+        value for matrix in network["W"] for row in matrix for value in row
+    )
+    values = list(x)
+    low = network.get("low_activation", 0)
+    for biases in network["b"]:
+        matrix = [[next(weights) for _ in biases] for _ in values]
+        scores = [bias + sum(values[k] * matrix[k][j] for k in range(len(values)))
+                  for j, bias in enumerate(biases)]
+        values = [1 if score >= 0 else low for score in scores]
+    return network.get("classes", [0, 1])[int(values[0] == 1)]
+
+
+def exhaustive_minimum(network, x):
+    """Enumerate all ternary weights; return None if a flip is impossible."""
+    original = tuple(value for matrix in network["W"] for row in matrix for value in row)
+    prediction = reference_prediction(network, x, original)
+    costs = [sum(a != b for a, b in zip(original, candidate))
+             for candidate in product((-1, 0, 1), repeat=len(original))
+             if reference_prediction(network, x, candidate) != prediction]
+    return min(costs, default=None)
+
+
+def toy_examole():
+    """A +1 to -1 jump counts as one changed weight, not two."""
+    network = {"W": [[[1]]], "b": [[0]], "low_activation": -1}
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "toy.solve"
+        path.write_text(json.dumps(network))
+        result = Explainer(path, [1]).solve(time_limit=5)
+    assert result["optimal"] and result["changed_count"] == 1
+    assert result["network"]["W"] == [[[-1]]]
+    return result
+
+
+class CounterfactualTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name) / "solution.solve"
+
+    def explainer(self, network, x):
+        self.path.write_text(json.dumps(network))
+        return Explainer(self.path, x)
+
+    def test_tiny_networks_match_exhaustive_minimum(self):
+        cases = [
+            ({"W": [[[1]]], "b": [[0]], "low_activation": -1}, [1]),
+            ({"W": [[[1], [1], [1]]], "b": [[0]], "low_activation": -1}, [1, 1, 1]),
+            ({"W": [[[1]], [[1]]], "b": [[-1], [0]], "low_activation": -1}, [0]),
+            ({"W": [[[1, 0]], [[1], [1]]], "b": [[0, -1], [0]],
+              "low_activation": -1}, [1]),
+            ({"W": [[[0]]], "b": [[0]], "low_activation": -1,
+              "classes": [7, 42]}, [1]),
+        ]
+        for network, x in cases:
+            with self.subTest(network=network, x=x):
+                original_bytes = json.dumps(network)
+                result = self.explainer(network, x).solve(time_limit=5)
+                expected = exhaustive_minimum(network, x)
+                self.assertEqual(result["status"], "Optimal")
+                self.assertEqual(result["changed_count"], expected)
+                self.assertEqual(result["objective_bound"], expected)
+                self.assertEqual(result["original_prediction"], reference_prediction(network, x))
+                self.assertEqual(result["counterfactual_prediction"],
+                                 reference_prediction(result["network"], x))
+                self.assertNotEqual(result["original_prediction"], result["counterfactual_prediction"])
+                self.assertEqual(result["network"]["b"], network["b"])
+                self.assertEqual(self.path.read_text(), original_bytes)
+                changed = sum(a != b for old_layer, new_layer in zip(network["W"], result["network"]["W"])
+                              for old_row, new_row in zip(old_layer, new_layer)
+                              for a, b in zip(old_row, new_row))
+                self.assertEqual(changed, len(result["changes"]))
+                self.assertEqual(changed, result["changed_count"])
+
+    def test_score_zero_fires_and_bipolar_hidden_neuron_sends_minus_one(self):
+        network = {"W": [[[1]], [[1]]], "b": [[-1], [0]], "low_activation": -1}
+        explainer = self.explainer(network, [0])
+        self.assertEqual(explainer.original_prediction, 0)
+        result = explainer.solve(time_limit=5)
+        self.assertEqual(result["changed_count"], 1)
+        self.assertEqual(result["counterfactual_prediction"], 1)
+        self.assertEqual(Explainer(self.path, [1]).original_prediction, 1)
+
+    def test_minimum_two_changes(self):
+        network = {"W": [[[1], [1], [1]]], "b": [[0]], "low_activation": -1}
+        result = self.explainer(network, [1, 1, 1]).solve(time_limit=5)
+        self.assertTrue(result["optimal"])
+        self.assertEqual(result["changed_count"], 2)
+
+    def test_fixed_bias_or_zero_input_can_make_flip_impossible(self):
+        cases = [
+            ({"W": [[[1]]], "b": [[0]], "low_activation": -1}, [0]),
+            ({"W": [[[1]]], "b": [[1]], "low_activation": -1}, [1]),
+            ({"W": [[[1]], [[1]]], "b": [[-1], [0]], "low_activation": 0}, [0]),
+        ]
+        for network, x in cases:
+            with self.subTest(network=network, x=x):
+                self.assertIsNone(exhaustive_minimum(network, x))
+                result = self.explainer(network, x).solve(time_limit=5)
+                self.assertEqual(result["status"], "Infeasible")
+                self.assertEqual(result["search_status"], "SearchCompleted")
+                self.assertGreater(result["solver_memory_bytes"], 0)
+                self.assertFalse(result["optimal"])
+                for field in ("changed_count", "counterfactual_prediction", "network", "changes"):
+                    self.assertIsNone(result[field])
+
+    def test_invalid_input_and_network(self):
+        valid = {"W": [[[1]]], "b": [[0]], "low_activation": -1}
+        for x in ([], [1, 0], [[1]], [0.5], [True]):
+            with self.subTest(x=x), self.assertRaises(ValueError):
+                self.explainer(valid, x)
+        variants = [
+            {"W": [[[2]]]}, {"W": [[[1, 0]]]}, {"b": [[0.5]]},
+            {"head": "max"}, {"low_activation": 1}, {"classes": [1, 1]},
+            {"input_decimals": 2}, {"n": [1, 2]}, {"d": 2}, {"L": 2},
+        ]
+        for changes in variants:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.explainer(valid | changes, [1])
+        explainer = self.explainer(valid, [1])
+        for time_limit in (0, -1, float("nan"), float("inf"), True):
+            with self.subTest(time_limit=time_limit), self.assertRaises(ValueError):
+                explainer.solve(time_limit=time_limit)
+        for seed in (-1, 2**31, True, 0.5):
+            with self.subTest(seed=seed), self.assertRaises(ValueError):
+                explainer.solve(seed=seed)
+
+    def test_supplied_anneal_example_has_exactly_one_edit(self):
+        root = Path(__file__).resolve().parent
+        solution_path = root / "examples" / "1" / "solution.solve"
+        dataset_path = root / "data" / "streed" / "anneal.csv"
+        if not solution_path.is_file() or not dataset_path.is_file():
+            self.skipTest("Local Anneal data and supplied solution are needed for this integration check")
+        before = solution_path.read_bytes()
+        with dataset_path.open() as source:
+            x = [int(value) for value in next(source).split()][1:]
+        explainer = Explainer(solution_path, x)
+        original = deepcopy(explainer.original)
+        self.assertEqual(explainer.original_prediction, 1)
+        result = explainer.solve(time_limit=5)
+        self.assertEqual(result["status"], "Optimal")
+        self.assertEqual(result["changed_count"], 1)
+        self.assertEqual(result["counterfactual_prediction"], 0)
+        self.assertEqual(reference_prediction(result["network"], x), 0)
+        self.assertEqual(result["network"]["b"], original["b"])
+        self.assertEqual(explainer.original, original)
+        self.assertEqual(solution_path.read_bytes(), before)
+
+    def test_toy_examole(self):
+        result = toy_examole()
+        self.assertEqual(result["changed_count"], 1)
+        self.assertEqual(result["search_status"], "SearchCompleted")
+        # One weight, its change indicator, and one activation; the objective
+        # is not included in CP Optimizer's three-constraint count.
+        self.assertEqual(result["solver_variables"], 3)
+        self.assertEqual(result["solver_constraints"], 3)
+        self.assertGreater(result["solver_memory_bytes"], 0)
+        self.assertGreaterEqual(result["solver_seconds"], 0)
+        self.assertGreater(result["runtime_seconds"], 0)
+        self.assertIsNotNone(result["solver_version"])
+
+
+if __name__ == "__main__":
+    unittest.main()

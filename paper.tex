@@ -1,0 +1,65 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{7pt}
+
+\begin{document}
+\begin{center}
+    {\Large\bfseries Counterfactual Explanation by Weight Changes}\\[4pt]
+    A succinct constraint programming model
+\end{center}
+
+\textbf{Goal.}
+For one fixed input, flip the prediction of a trained neural network by changing
+as few weight entries as possible. The input, architecture, and all biases remain fixed.
+
+\textbf{Given.}
+A binary network with layers $0,\ldots,L$, widths $n_0,\ldots,n_L$ and $n_L=1$;
+original weights $\bar w^\ell_{kj}\in\{-1,0,1\}$; integer biases $\bar b^\ell_j$;
+and one integer feature vector $x$. Let $y_0=f_{\bar w,\bar b}(x)\in\{0,1\}$ be the
+original prediction, which need not equal the example's true label.
+An edge $(\ell,k,j)$ connects neuron $k$ in layer $\ell-1$ to neuron $j$ in layer $\ell$.
+
+\textbf{Decision variables.}
+For every edge and every non-input neuron,
+\[
+ w^\ell_{kj}\in\{-1,0,1\},\qquad
+ d^\ell_{kj}\in\{0,1\},\qquad
+ a^\ell_j\in\{-1,1\}.
+\]
+The new weights are \emph{ternary integer} variables; $d^\ell_{kj}$ is a Boolean
+indicator of whether a weight changes. Set $a^0=x$.
+
+\textbf{Constraints.}
+For $\ell=1,\ldots,L$, $j=1,\ldots,n_\ell$, and each incoming edge:
+\begin{align}
+ s^\ell_j &:= \sum_{k=1}^{n_{\ell-1}}w^\ell_{kj}a^{\ell-1}_k
+                 +\bar b^\ell_j, \label{eq:score}\\
+ a^\ell_j=1 &\iff s^\ell_j\geq 0, \label{eq:activation}\\
+ d^\ell_{kj}=1 &\iff w^\ell_{kj}\neq\bar w^\ell_{kj}. \label{eq:change}
+\end{align}
+Thus a zero score activates the neuron; a negative score gives activation $-1$.
+Decode the output and require a flip:
+\begin{equation}
+ \hat y=\frac{a^L_1+1}{2},\qquad \hat y=1-y_0. \label{eq:flip}
+\end{equation}
+
+\textbf{Objective.}
+\begin{equation}
+ \min\ \sum_{\ell=1}^{L}\sum_{k=1}^{n_{\ell-1}}\sum_{j=1}^{n_\ell}d^\ell_{kj}.
+\end{equation}
+A change from $-1$ to $+1$ costs \emph{one}, just like a change from $0$ to $+1$.
+Originally zero weights may also change.
+
+\textbf{Meaning.}
+Constraints (1)--(2) enforce the network's exact forward pass; (3) counts exactly
+the modified weights; (4) enforces a different prediction. Hence an optimal solution
+is a prediction flip with the minimum number of changed weights. No constraints
+are imposed on other examples. A time-limited feasible solution is a valid flip,
+but is minimum only if optimality is proved.
+
+\end{document}
