@@ -16,9 +16,13 @@ Every notebook evaluates weight counterfactuals on the full training and test
 sets, and individual counterfactuals on the full test set, with the same text
 statistics and three final distribution plots as the Anneal pipeline.
 
-Run all dataset notebooks sequentially and save their outputs in place:
+Run all dataset notebooks with up to 8 in parallel and save outputs in place:
 ./examples/run_all_notebooks.sh
-Use --dry-run to list the execution order. The script stops on the first error.
+Edit the default K in the script or override it, for example:
+K=4 ./examples/run_all_notebooks.sh
+Use K=1 for sequential execution and --dry-run to list the launch order.
+On an error, the script stops launching new notebooks, waits for active ones
+to finish, and exits with a nonzero status.
 Set PYTHON=/path/to/python or NN2_ROOT=/path/to/nn2 to override the environment.
 
 Individual counterfactuals (paper.tex, Section 2)
