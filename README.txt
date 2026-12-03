@@ -12,9 +12,12 @@ example.key, copied from the Anneal settings. Use nn2/.venv (or set NN2_ROOT)
 and run the notebook from its folder or the project root.
 The first run saves that dataset's trained network to solution.solve. Later
 runs preserve it unless SAVE_TRAINED_SOLUTION is set to True.
-Every notebook evaluates weight counterfactuals on the full training and test
-sets, and individual counterfactuals on the full test set, with the same text
-statistics and three final distribution plots as the Anneal pipeline.
+Every notebook evaluates weight counterfactuals on the full training set and
+individual and weight counterfactuals on the same test evaluation rows. When
+the test set exceeds 1,000 rows, both use a sample of exactly 1,000, stratified
+by true class without replacement (seed 2027); otherwise they use every test row.
+Training and predictive-accuracy evaluation still use the full splits. Text
+statistics and plots summarize the rows evaluated by each counterfactual method.
 
 Run all dataset notebooks with up to 8 in parallel and save outputs in place:
 ./examples/run_all_notebooks.sh
