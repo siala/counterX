@@ -42,7 +42,7 @@ def toy_examole():
     """A +1 to -1 jump counts as one changed weight, not two."""
     network = {"W": [[[1]]], "b": [[0]], "low_activation": -1}
     with TemporaryDirectory() as directory:
-        path = Path(directory) / "toy.solve"
+        path = Path(directory) / "toy.sol"
         path.write_text(json.dumps(network))
         result = Explainer(path, [1]).solve(time_limit=5)
     assert result["optimal"] and result["changed_count"] == 1
@@ -54,7 +54,7 @@ class CounterfactualTests(unittest.TestCase):
     def setUp(self):
         self.directory = TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.path = Path(self.directory.name) / "solution.solve"
+        self.path = Path(self.directory.name) / "solution.sol"
 
     def explainer(self, network, x):
         self.path.write_text(json.dumps(network))
@@ -145,7 +145,7 @@ class CounterfactualTests(unittest.TestCase):
 
     def test_supplied_anneal_example_has_exactly_one_edit(self):
         root = Path(__file__).resolve().parent
-        solution_path = root / "examples" / "anneal" / "solution.solve"
+        solution_path = root / "examples" / "anneal" / "anneal.sol"
         dataset_path = root / "data" / "streed" / "anneal.csv"
         if not solution_path.is_file() or not dataset_path.is_file():
             self.skipTest("Local Anneal data and supplied solution are needed for this integration check")

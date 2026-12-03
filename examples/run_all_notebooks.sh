@@ -8,7 +8,7 @@ K="${K:-8}"
 examples_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 project_root="$(cd -- "$examples_dir/.." && pwd)"
 export NN2_ROOT="${NN2_ROOT:-"$project_root/../nn2"}"
-python_bin="${PYTHON:-"$NN2_ROOT/.venv/bin/python"}"
+python_bin="${PYTHON:-python}"
 
 dry_run=false
 case "${1:-}" in
@@ -18,7 +18,8 @@ case "${1:-}" in
     printf 'Launches examples/*/*.ipynb alphabetically, with up to K notebooks in parallel (default 8).\n'
     printf 'Set K=4 to change concurrency. Outputs are saved in place.\n'
     printf 'On failure, stops launching new notebooks and waits for active notebooks to finish.\n'
-    printf 'Defaults to nn2/.venv/bin/python; override with PYTHON or NN2_ROOT.\n'
+    printf 'Defaults to python from PATH; override the interpreter with PYTHON.\n'
+    printf 'Set NN2_ROOT to override the nn2 checkout location (default ../nn2).\n'
     exit 0
     ;;
   '') ;;
@@ -78,7 +79,7 @@ from pathlib import Path
 parallelism = int(sys.argv[1])
 notebooks = sys.argv[2:]
 # Full-dataset cells can exceed Jupyter's default timeout. Solver limits
-# remain controlled by each notebook and its example.key.
+# remain controlled by each notebook and its <dataset>.key.
 command = [
     sys.executable, "-m", "nbconvert", "--execute", "--to", "notebook", "--inplace",
     "--ExecutePreprocessor.kernel_name=python3", "--ExecutePreprocessor.timeout=-1",

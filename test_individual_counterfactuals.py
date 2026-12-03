@@ -41,7 +41,7 @@ class IndividualCounterfactualTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.path = Path(directory.name) / "solution.solve"
+        self.path = Path(directory.name) / "solution.sol"
 
     def explainer(self, network, x, domains):
         self.path.write_text(json.dumps(network))
@@ -250,7 +250,7 @@ class IndividualCounterfactualTests(unittest.TestCase):
 
     def test_supplied_anneal_network_returns_verified_input_and_stays_fixed(self):
         root = Path(__file__).resolve().parent
-        path = root / "examples" / "anneal" / "solution.solve"
+        path = root / "examples" / "anneal" / "anneal.sol"
         data = root / "data" / "streed" / "anneal.csv"
         if not path.is_file() or not data.is_file():
             self.skipTest("The supplied Anneal network and dataset are needed")
