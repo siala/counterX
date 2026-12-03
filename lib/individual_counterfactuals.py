@@ -9,7 +9,7 @@ Usage:
     result = explainer.solve(time_limit=300)
     x_prime = result["counterfactual_input"]
 
-This implements Section 2 of paper.tex using DOcplex CP / CP Optimizer.
+This implements Section 2 of Paper/paper.tex using DOcplex CP / CP Optimizer.
 The saved network stays fixed. Domains are supplied explicitly, and every
 changed input coordinate costs one, regardless of the magnitude of the change.
 """

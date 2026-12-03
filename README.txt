@@ -65,7 +65,8 @@ The newly trained network is saved to experiments/solutions/<dataset>.sol.
 Use --output-dir to change the solution directory, --nn2-root to select the nn2
 checkout, and --test-size to change the held-out fraction. --cf-samples-per-class
 and --cf-time-limit affect counterfactual evaluation only. Use --help for the
-available options. ./experiments/run.sh launches all 23 datasets in parallel.
+available options. ./experiments/run.sh launches all 23 datasets in parallel
+and saves their logs in experiments/output/.
 
 Output records start with C for comments, P for parameters, and S for statistics,
 each followed by a space. Parameter and statistic records contain a name and a
@@ -77,12 +78,52 @@ minima, maxima and totals. Missing measurements are null and excluded from means
 optimal_changed_count includes only solver-reported Optimal results. Accuracy values
 are fractions from 0 to 1; runtime is in seconds and solver_memory_mib is in MiB.
 To retain the output, redirect it to a log, for example:
-python experiments/run_experiment.py anneal > experiments/anneal.log
+mkdir -p experiments/output
+python experiments/run_experiment.py anneal > experiments/output/anneal.log
 
 Run the experiment-runner checks with:
 python -m unittest -v test_experiments
 
-Individual counterfactuals (paper.tex, Section 2)
+PDF reports from experiment logs
+
+Install the report dependency in your active Python environment:
+python -m pip install -r experiments/requirements-reports.txt
+
+Generate one PDF per log in experiments/output/, beside its source log:
+python experiments/report_logs.py
+
+Report selected files, a directory, or a quoted glob pattern:
+python experiments/report_logs.py experiments/output/audiology.log experiments/output/vote.log
+python experiments/report_logs.py 'experiments/output/*.log'
+
+PDFs are saved beside each input log by default. To choose another directory:
+python experiments/report_logs.py experiments/output --output-dir reports
+
+The reports use only the logs; they do not train models, run solvers, or require
+the original datasets. They include predictive quality, counterfactual outcomes,
+optimal change distributions, elapsed runtime distributions, class/correctness
+breakdowns, solver memory, frequent changes, and experiment settings. Failed runs
+still receive a report with available results and the logged diagnostic.
+
+Counterfactual percentages use recorded cases, with evaluated/planned counts
+shown explicitly. Minimum-change statistics use proven-optimal cases; feasible
+incumbents are reported separately. Timings include unsuccessful attempts.
+Null/nonfinite measurements are excluded, with valid counts retained. Quartiles
+and percentiles use linear interpolation. Summary-only logs retain their logged
+aggregates but cannot supply quantiles, plots, or per-row comparisons.
+
+Malformed records are skipped with a warning. Duplicate row IDs retain the last
+record per method. If runs were appended to one file, only the latest run is
+reported. Existing PDFs are replaced atomically; distinct inputs sharing a
+dataset name receive numbered filenames rather than overwriting one another.
+Reports are snapshots: rerun the command after experiments finish. A nonzero
+exit code means a report could not be generated, not merely that the recorded
+experiment failed. Reports for the remaining readable files are still generated.
+
+Run the report checks with:
+python -m unittest -v test_log_reports
+
+Individual counterfactuals (Paper/paper.tex, Section 2)
 
 from lib.individual_counterfactuals import IndividualCounterfactuals
 
