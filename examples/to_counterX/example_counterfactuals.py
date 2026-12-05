@@ -1,0 +1,252 @@
+"""Train the network described by a key (keys/anneal.key by default) and explain it.
+
+keys/ holds one key per dataset in data/streed; choose one with --key. The explainers
+use the trained network in memory; --solution also saves it to a file.
+
+For a balanced sample of the full dataset (20 examples per class by default; the
+run stops with an error, before training, if any class has fewer), it reports two
+kinds of counterfactual explanations, each with the minimum number of changes that
+flips the network's prediction:
+  individual: change input features; the network stays fixed (Paper, Section 2).
+  global:     change network weights; the input stays fixed (Paper, Section 1).
+Two independent verbosities, both 0 or 1:
+  example counterfactuals: the key's top-level "verbosity" (default 0), or --verbosity,
+                           which overrides it; 1 prints each example as a C comment.
+  solver:                  "verbosity" inside the key's "parameters", read by nn2 only.
+
+Run with counterX's .venv; nn2 is used in place from NN2_ROOT (default ~/git/nn2).
+"""
+
+from collections import Counter
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+from statistics import fmean
+import sys
+import tempfile
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+PROJECT_ROOT = HERE.parents[1]
+NN2_ROOT = Path(os.environ.get("NN2_ROOT", Path.home() / "git" / "nn2")).expanduser().resolve()
+if not (NN2_ROOT / "lib" / "experiment.py").is_file():
+    sys.exit(f"nn2 not found: {NN2_ROOT / 'lib' / 'experiment.py'} (set NN2_ROOT)")
+
+# Import nn2's lib package, then add counterX's explainers to the same package.
+sys.path.insert(0, str(NN2_ROOT))
+import lib  # noqa: E402
+
+lib.__path__.append(str(PROJECT_ROOT / "lib"))
+
+from lib.counterfactual_explanation import Explainer  # noqa: E402
+from lib.experiment import _print_parameters, _unique_fields, read_dataset, run_experiment  # noqa: E402
+from lib.individual_counterfactuals import IndividualCounterfactuals  # noqa: E402
+from lib.output import ProtocolArgumentParser, comment, emit_record, format_value, run_cli  # noqa: E402
+
+# Each method: name, what it changes, and how to build its explainer for one input.
+METHODS = (
+    ("individual", "features",
+     lambda solution, x, domains: IndividualCounterfactuals(solution, x, domains)),
+    ("global", "weights", lambda solution, x, domains: Explainer(solution, x)),
+)
+
+
+def use_cpoptimizer_beside_python():
+    """docplex finds cpoptimizer through PATH; prefer the one in this Python's venv."""
+    bin_dir = Path(sys.executable).parent
+    if (bin_dir / "cpoptimizer").is_file():
+        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+
+
+@contextmanager
+def key_without_example_verbosity(key):
+    """Yield (key nn2 can read, the top-level "verbosity" or None).
+
+    nn2 rejects top-level fields beside "parameters", so a key with the example
+    verbosity is rewritten without it, beside the original so relative paths
+    resolve the same way, and deleted afterwards. parameters.verbosity is kept.
+    """
+    settings = json.loads(key.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
+    if not isinstance(settings, dict) or "verbosity" not in settings:
+        yield key, None
+        return
+    verbosity = settings.pop("verbosity")
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=key.parent, prefix=f".{key.stem}.",
+                                     suffix=".key", delete=False) as stripped:
+        json.dump(settings, stripped)
+    try:
+        yield Path(stripped.name), verbosity
+    finally:
+        os.unlink(stripped.name)
+
+
+def read_full_dataset(data):
+    paths = [data["instance"]] if data.get("instance") else [data["train"], data["test"]]
+    parts = [read_dataset(path, data.get("label_column"))[1:] for path in paths]
+    return np.concatenate([X for X, _ in parts]), np.concatenate([y for _, y in parts])
+
+
+def require_examples_per_class(y, per_class):
+    """Stop with an error unless every class has at least per_class examples."""
+    sizes = {label: int(np.sum(y == label)) for label in np.unique(y).tolist()}
+    short = [f"class {label} has {size}" for label, size in sizes.items() if size < per_class]
+    if short:
+        sys.exit(f"Error: {per_class} examples are needed from each class, but {', '.join(short)}")
+
+
+def sample_rows(y, per_class, seed):
+    """Draw per_class rows from every class, without replacement."""
+    rng = np.random.default_rng(seed)
+    rows = [np.sort(rng.choice(np.flatnonzero(y == label), per_class, replace=False)) for label in np.unique(y)]
+    return [int(row) for row in np.concatenate(rows)]
+
+
+def feature_domains(encoded, binary_columns):
+    """Binary features may take either value; other features keep their observed values."""
+    domains = []
+    for column, values in enumerate(encoded.T):
+        domain = set(values.tolist())
+        if column in binary_columns:
+            domain |= {-1, 1}
+        elif domain <= {0, 1}:
+            domain = {0, 1}
+        domains.append(domain)
+    return domains
+
+
+def emit_statistics(prefix, records, unit):
+    """Emit one S record per statistic, named prefix + statistic, e.g. IndividualOptimal.
+
+    Solved examples have a counterfactual: its change count is minimal when Optimal
+    and an upper bound when only Feasible. Unknown examples have no counterfactual
+    and no infeasibility proof (e.g. the time limit ran out). SolverTime is CP
+    Optimizer's solve time in seconds (one worker). A statistic over no values is NA.
+    """
+    changed = [record[f"changed_{unit}"] for record in records if record[f"changed_{unit}"] is not None]
+    seconds = [float(record["solver_seconds"]) for record in records if record["solver_seconds"] is not None]
+    statuses = Counter(record["status"] for record in records)
+    unit = unit.capitalize()
+    statistics = {
+        "Examples": len(records),
+        "Solved": len(changed),
+        "Optimal": statuses["Optimal"],
+        "Infeasible": statuses["Infeasible"],
+        "Unknown": len(records) - len(changed) - statuses["Infeasible"],
+        f"MeanChanged{unit}": fmean(changed) if changed else None,
+        f"MinChanged{unit}": min(changed, default=None),
+        f"MaxChanged{unit}": max(changed, default=None),
+        "MeanSolverTime": fmean(seconds) if seconds else None,
+        "MaxSolverTime": max(seconds, default=None),
+        "TotalSolverTime": sum(seconds) if seconds else None,
+    }
+    for name, value in statistics.items():
+        emit_record("S", f"{prefix}{name}", value)
+
+
+def main(argv=None):
+    parser = ProtocolArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--key", type=Path, default=HERE / "keys" / "anneal.key",
+                        help="the dataset's key (default: keys/anneal.key)")
+    parser.add_argument("--solution", type=Path,
+                        help="also save the trained network to this nn2 JSON file "
+                             "(default: none; the explainers use the network in memory)")
+    parser.add_argument("--examples-per-class", type=int, default=20,
+                        help="examples sampled from each class; every class must have this many "
+                             "(default: 20)")
+    parser.add_argument("--time-limit", type=float, default=60.0,
+                        help="solver seconds per counterfactual (default: 60)")
+    parser.add_argument("--verbosity", type=int, choices=(0, 1),
+                        help="example counterfactuals: 1 prints each one as a comment; overrides the "
+                             "key's top-level verbosity (default: the key's, else 0). "
+                             "The solver's verbosity stays in the key's parameters")
+    args = parser.parse_args(argv)
+    if args.examples_per_class <= 0 or not args.time_limit > 0:
+        parser.error("--examples-per-class and --time-limit must be positive")
+    use_cpoptimizer_beside_python()
+
+    full_dataset = []  # (X, y), read by print_parameters before training
+
+    def print_parameters(config):
+        config["key"] = str(args.key.expanduser().resolve())  # not the stripped copy
+        _print_parameters(config)
+        # nn2 calls this before training, so a class that is too small stops the run early.
+        X, y = read_full_dataset(config["data"])
+        require_examples_per_class(y, args.examples_per_class)
+        full_dataset[:] = X, y
+
+    # Train exactly as nn2's experiment.py does with this key.
+    with key_without_example_verbosity(args.key) as (key, key_verbosity):
+        if key_verbosity is not None and (type(key_verbosity) is not int or key_verbosity not in (0, 1)):
+            raise ValueError(f"The key's top-level verbosity must be 0 or 1, not {key_verbosity!r}")
+        verbosity = next(value for value in (args.verbosity, key_verbosity, 0) if value is not None)
+        result = run_experiment(key, on_parameters=print_parameters)
+    for name, value in result["statistics"].records().items():
+        if value is not None:
+            emit_record("S", name, value, json_quotes=True)
+    classifier, config = result["classifier"], result["config"]
+    if config["runner"] != "solver" or len(classifier.classes_) != 2:
+        raise ValueError("The explainers need a binary network trained by the solver runner")
+
+    # The explainers take the trained network object itself; a file is written only on request.
+    network = classifier.network_
+    if args.solution is not None:
+        network.to_json(args.solution)
+        emit_record("P", "solution_file", str(args.solution.resolve()))
+        comment(f"Saved the trained network to {args.solution}")
+
+    X, y = full_dataset
+    if X.dtype.kind not in "iu":
+        raise ValueError("The explainers need integer features")
+    # The network was trained on recoded inputs (binary 0 becomes -1); explain those.
+    encoded = classifier._prediction_input(X)
+    binary_columns = set(classifier.binary_features_.tolist())
+    domains = feature_domains(encoded, binary_columns)
+    rows = sample_rows(y, args.examples_per_class, config["seed"])
+    predicted = classifier.predict(X[rows])
+    emit_record("P", "examples_per_class", args.examples_per_class)
+    emit_record("P", "counterfactual_time_limit", args.time_limit)
+    emit_record("P", "counterfactual_verbosity", verbosity)
+    emit_record("S", "counterfactual_rows", rows)
+
+    def dataset_value(column, value):
+        return 0 if column in binary_columns and value == -1 else value
+
+    results = []
+    for method, unit, make_explainer in METHODS:
+        comment(f"Computing {method} counterfactuals: fewest changed {unit} that flip the prediction")
+        records = []
+        for row, label, prediction in zip(rows, y[rows], predicted):
+            explainer = make_explainer(network, encoded[row].tolist(), domains)
+            if classifier.classes_[explainer.original_prediction] != prediction:
+                raise RuntimeError(f"Row {row}: the explained network disagrees with the trained classifier")
+            outcome = explainer.solve(time_limit=args.time_limit, seed=config["seed"])
+            changes = outcome["changes"]
+            if changes is not None and method == "individual":
+                changes = [{"feature": change["feature"],
+                            "old": dataset_value(change["feature"], change["old"]),
+                            "new": dataset_value(change["feature"], change["new"])} for change in changes]
+            new_prediction = outcome["counterfactual_prediction"]
+            record = {
+                "row": row, "class": label, "prediction": prediction,
+                "new_prediction": None if new_prediction is None else classifier.classes_[new_prediction],
+                "status": outcome["status"], f"changed_{unit}": outcome["changed_count"],
+                "changes": changes, "solver_seconds": outcome["solver_seconds"],
+            }
+            records.append(record)
+            if verbosity == 1:
+                comment(f"{method}_counterfactual.example {format_value(record, json_quotes=True)}")
+        results.append((method, unit, records))
+
+    # Statistics over all sampled examples, then per class, e.g. IndividualOptimal, GlobalClass0Optimal.
+    for method, unit, records in results:
+        emit_statistics(method.capitalize(), records, unit)
+        for label in np.unique(y[rows]):
+            emit_statistics(f"{method.capitalize()}Class{label}",
+                            [record for record in records if record["class"] == label], unit)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_cli(main))

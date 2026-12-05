@@ -4,13 +4,15 @@ Run: .venv/bin/python -m unittest -v test_counterfactual_explanation
 """
 
 from copy import deepcopy
+import importlib.util
 from itertools import product
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from lib.counterfactual_explanation import Explainer
+from lib.counterfactual_explanation import Explainer, read_network
 
 
 def reference_prediction(network, x, flat_weights=None):
@@ -163,6 +165,33 @@ class CounterfactualTests(unittest.TestCase):
         self.assertEqual(result["network"]["b"], original["b"])
         self.assertEqual(explainer.original, original)
         self.assertEqual(solution_path.read_bytes(), before)
+
+    def test_network_object_and_data_give_what_the_saved_file_gives(self):
+        """A trained nn2 network or its JSON data needs no .sol file and changes nothing."""
+        nn2_module = Path(os.environ.get("NN2_ROOT", Path.home() / "git" / "nn2")).expanduser() \
+            / "lib" / "fixed_neural_networks.py"
+        if not nn2_module.is_file():
+            self.skipTest("nn2 is needed to build a trained network object")
+        spec = importlib.util.spec_from_file_location("nn2_fixed_neural_networks", nn2_module)
+        nn2 = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(nn2)
+        x = [1, 1]
+        for options in ({"low_activation": -1}, {"low_activation": -1, "classes": [3, 7]}, {}):
+            with self.subTest(options=options):
+                network = nn2.FixedNeuralNetworks([[[1, -1], [1, 1]], [[1], [1]]], [[0, 0], [-1]],
+                                                  **options)
+                network.to_json(self.path)
+                saved = json.loads(self.path.read_text())
+                self.assertEqual(read_network(network), saved)
+                expected = Explainer(self.path, x).solve(time_limit=300)
+                for solution in (network, saved):
+                    result = Explainer(solution, x).solve(time_limit=300)
+                    for field in ("status", "changed_count", "changes", "counterfactual_prediction",
+                                  "network"):
+                        self.assertEqual(result[field], expected[field], field)
+                self.assertEqual(json.loads(self.path.read_text()), saved)
+        with self.assertRaises(TypeError):
+            Explainer(42, [1])
 
     def test_toy_examole(self):
         result = toy_examole()

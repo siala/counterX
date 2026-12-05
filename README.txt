@@ -70,7 +70,14 @@ and saves their logs in experiments/output/.
 
 Output records start with C for comments, P for parameters, and S for statistics,
 each followed by a space. Parameter and statistic records contain a name and a
-JSON value. Statistics include model accuracy and the per-example and aggregate
+JSON value. This convention applies to every command-line tool here
+(run_experiment.py, report_logs.py, run.sh) and is defined in
+experiments/records.py. All output, including help, argument errors and Python
+warnings, goes to standard output and is flushed as soon as it is written;
+nothing is written to standard error. Output from nn2 and other libraries is
+forwarded line by line as it happens: its comment lines pass through unchanged
+and every other line, including nn2's own P and S records, gains a C prefix.
+Statistics include model accuracy and the per-example and aggregate
 counterfactual results, including solver runtime, elapsed runtime, solve status,
 objective values and solver memory when available.
 Each method's summary includes overall and per-class measurement counts, means,
@@ -112,6 +119,7 @@ Null/nonfinite measurements are excluded, with valid counts retained. Quartiles
 and percentiles use linear interpolation. Summary-only logs retain their logged
 aggregates but cannot supply quantiles, plots, or per-row comparisons.
 
+Progress, data notes and errors are C lines on standard output.
 Malformed records are skipped with a warning. Duplicate row IDs retain the last
 record per method. If runs were appended to one file, only the latest run is
 reported. Existing PDFs are replaced atomically; distinct inputs sharing a

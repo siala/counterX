@@ -1,0 +1,3 @@
+To run an example that builds a constraint programming neural network, you can run the following commands:
+source ../../.venv/bin/activate
+python ~/git/nn2/lib/experiment.py --key solver.key

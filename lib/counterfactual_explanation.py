@@ -3,30 +3,77 @@
 Usage:
     from lib.counterfactual_explanation import Explainer
 
-    explainer = Explainer("examples/anneal/anneal.sol", x)
+    explainer = Explainer("examples/anneal/anneal.sol", x, verbosity=0)
     result = explainer.solve(time_limit=300)
 
-The solution is nn2 JSON. Input features and biases stay fixed. Only binary,
+The solution is nn2 JSON: a .sol path, the JSON data itself, or the trained nn2
+network object (e.g. classifier.network_), so nothing has to be written to disk.
+Input features and biases stay fixed. Only binary,
 single-output threshold networks with integer inputs are supported.
+verbosity=1 prints CP Optimizer's search log to standard output during solve;
+verbosity=0 (the default) keeps the solver quiet.
 """
 
+from collections.abc import Mapping
 from copy import deepcopy
 import json
 from math import isfinite
 from numbers import Integral, Real
-from pathlib import Path
+from os import PathLike
+import sys
 from time import perf_counter
 
 from docplex.cp.model import CpoModel
 
 
+def _network_json(network):
+    """The nn2 JSON that FixedNeuralNetworks.to_json would write, built in memory."""
+    data = {
+        "L": network.L,
+        "d": network.d,
+        "n": [network.n[ell] for ell in range(network.L + 2)],
+        "W": [[[network.W[ell][k][j] for j in network.N[ell + 1]] for k in network.N[ell]]
+              for ell in range(network.L + 1)],
+        "b": [[network.b[ell][j] for j in network.N[ell]] for ell in range(1, network.L + 2)],
+    }
+    if network.classes is not None:
+        data["classes"] = list(network.classes)
+    if network.low_activation:
+        data["low_activation"] = network.low_activation
+    if network.input_decimals is not None:
+        data["input_decimals"] = network.input_decimals
+    if network.head != "threshold":
+        data["head"] = network.head
+    return data
+
+
+def read_network(solution):
+    """Return nn2 JSON network data from a .sol path, a mapping, or a trained nn2 network.
+
+    A mapping or network object goes through JSON, so it yields exactly the values
+    that saving it to a .sol file and reading it back would.
+    """
+    if isinstance(solution, (str, PathLike)):
+        with open(solution, encoding="utf-8-sig") as source:
+            return json.load(source)
+    if isinstance(solution, Mapping):
+        data = solution
+    elif all(hasattr(solution, name) for name in ("W", "b", "N", "L")):
+        data = _network_json(solution)
+    else:
+        raise TypeError("solution must be a .sol path, nn2 JSON data, or a trained nn2 network")
+    return json.loads(json.dumps(data))
+
+
 class _CounterfactualBase:
     """Shared saved-network semantics and solver reporting for both explainers."""
 
-    def __init__(self, solution_file, X):
-        self.solution_file = Path(solution_file)
-        with self.solution_file.open(encoding="utf-8-sig") as source:
-            self.original = json.load(source)
+    def __init__(self, solution, X, verbosity=0):
+        if (isinstance(verbosity, bool) or not isinstance(verbosity, Integral)
+                or verbosity not in (0, 1)):
+            raise ValueError("verbosity must be 0 or 1")
+        self.verbosity = int(verbosity)
+        self.original = read_network(solution)
         self._validate_network()
         self.X = self._validated_input(X)
 
@@ -104,7 +151,9 @@ class _CounterfactualBase:
         if isinstance(seed, bool) or not isinstance(seed, Integral) or not 0 <= seed < 2**31:
             raise ValueError("seed must be an integer in [0, 2**31)")
         options = dict(TimeLimit=float(time_limit), TimeMode="ElapsedTime", Workers=1,
-                       RandomSeed=int(seed), LogVerbosity="Quiet")
+                       RandomSeed=int(seed), LogVerbosity="Normal" if self.verbosity else "Quiet")
+        if self.verbosity:
+            options["log_output"] = sys.stdout  # the current stream, even when redirected
         if execfile is not None:
             options["execfile"] = str(execfile)
         started = perf_counter()
@@ -135,10 +184,13 @@ class _CounterfactualBase:
 
 
 class Explainer(_CounterfactualBase):
-    """Construct the weight counterfactual for one feature vector (without its label)."""
+    """Construct the weight counterfactual for one feature vector (without its label).
 
-    def __init__(self, solution_file, X):
-        super().__init__(solution_file, X)
+    verbosity=1 prints CP Optimizer's search log during solve (default 0: quiet).
+    """
+
+    def __init__(self, solution, X, *, verbosity=0):
+        super().__init__(solution, X, verbosity)
 
         # All potential scores must fit CP Optimizer's exact integer range.
         for layer, biases in enumerate(self.biases):

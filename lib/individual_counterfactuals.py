@@ -4,7 +4,7 @@ Usage:
     from lib.individual_counterfactuals import IndividualCounterfactuals
 
     explainer = IndividualCounterfactuals(
-        "examples/anneal/anneal.sol", x, feature_domains=[{0, 1}] * len(x)
+        "examples/anneal/anneal.sol", x, feature_domains=[{0, 1}] * len(x), verbosity=0
     )
     result = explainer.solve(time_limit=300)
     x_prime = result["counterfactual_input"]
@@ -26,8 +26,9 @@ from .counterfactual_explanation import _CounterfactualBase
 class IndividualCounterfactuals(_CounterfactualBase):
     """Minimize feature Hamming distance from X under a fixed binary network.
 
-    solution_file uses the same nn2 JSON format as Explainer. X is an integer
-    feature vector without its class label. feature_domains supplies one finite
+    solution is a .sol path, nn2 JSON data or a trained nn2 network, as for
+    Explainer. X is an integer feature vector without its class label.
+    feature_domains supplies one finite
     collection of allowed integers per coordinate, each containing X[i]. A
     tuple such as (0, 2) allows exactly those two values; use range(0, 3) for
     the inclusive interval 0..2. Unit-step ranges are represented compactly.
@@ -35,10 +36,12 @@ class IndividualCounterfactuals(_CounterfactualBase):
 
     Both saved activation conventions (low_activation=-1 or 0) and arbitrary
     pairs of integer class labels are respected, as in the existing explainer.
+
+    verbosity=1 prints CP Optimizer's search log during solve (default 0: quiet).
     """
 
-    def __init__(self, solution_file, X, feature_domains):
-        super().__init__(solution_file, X)
+    def __init__(self, solution, X, feature_domains, *, verbosity=0):
+        super().__init__(solution, X, verbosity)
         self.feature_domains = self._validated_domains(feature_domains)
         self._validate_score_bounds()
         self.original_prediction = self.predict()

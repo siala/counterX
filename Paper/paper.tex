@@ -13,7 +13,8 @@
     Succinct models for weight and input changes
 \end{center}
 
-\section{Counterfactual Explanations by Weight Changes}
+\section{Global Counterfactual Explanations (Weight Changes)}
+\label{sec:global-counterfactuals}
 
 \textbf{Goal.}
 For one fixed input, flip the prediction of a trained neural network by changing
@@ -61,12 +62,13 @@ Originally zero weights may also change.
 \textbf{Meaning.}
 Constraints (1)--(2) enforce the network's exact forward pass; (3) counts exactly
 the modified weights; (4) enforces a different prediction. Hence an optimal solution
-is a prediction flip with the minimum number of changed weights. No constraints
+is a global counterfactual explanation: a prediction flip with the minimum number
+of changed weights. No constraints
 are imposed on other examples. A time-limited feasible solution is a valid flip,
 but is minimum only if optimality is proved.
 
 \clearpage
-\section{Individual Counterfactual Explanations}
+\section{Individual Counterfactual Explanations (Input Changes)}
 \label{sec:individual-counterfactuals}
 
 \textbf{Goal.}

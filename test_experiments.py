@@ -11,9 +11,11 @@ from textwrap import dedent
 from types import MappingProxyType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import warnings
 
 import numpy as np
 
+from experiments import records
 from experiments import run_experiment as runner
 
 
@@ -130,6 +132,44 @@ class OutputAndCliTests(unittest.TestCase):
             self.assertEqual(json.loads(payload), {
                 "zero": 0, "fraction": 0.25, "infinity": None, "nan": None, "text": "first\nsecond",
             })
+        for prefix, name in (("X", "example"), ("S", "two words"), ("P", "")):
+            with self.subTest(prefix=prefix, name=name), redirect_stdout(StringIO()) as output, \
+                    self.assertRaises(ValueError):
+                runner.emit_record(prefix, name, 1)
+            self.assertEqual(output.getvalue(), "")
+
+    def test_library_output_is_forwarded_immediately_as_comments(self):
+        with redirect_stdout(StringIO()) as output:
+            def chatty():
+                print("C nn2 progress", flush=True)
+                print("S nn2.statistic 1")
+                sys.stderr.write("a warning\n\n")
+                seen = output.getvalue()
+                sys.stdout.write("partial")
+                return seen
+
+            seen = runner.library_call(chatty)
+        self.assertEqual(seen, "C nn2 progress\nC S nn2.statistic 1\nC a warning\nC \n")
+        self.assertEqual(output.getvalue(), seen + "C partial\n")
+
+        def failing():
+            print("before the failure")
+            raise RuntimeError("library failed")
+
+        with redirect_stdout(StringIO()) as output, self.assertRaises(RuntimeError):
+            runner.library_call(failing)
+        self.assertEqual(output.getvalue(), "C before the failure\n")
+
+    def test_warnings_become_comments_on_stdout(self):
+        with redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors, \
+                records.command_output():
+            warnings.simplefilter("always")
+            warnings.warn("careful\nsecond line")
+        self.assertEqual(errors.getvalue(), "")
+        lines = output.getvalue().splitlines()
+        self.assertTrue(lines)
+        self.assertTrue(all(line.startswith("C ") for line in lines))
+        self.assertIn("UserWarning: careful", output.getvalue())
 
     def test_cli_uses_20_percent_test_split_without_training_overrides(self):
         args = runner.build_parser().parse_args(["anneal"])
@@ -140,7 +180,7 @@ class OutputAndCliTests(unittest.TestCase):
         self.assertFalse(hasattr(args, "seed"))
         self.assertFalse(hasattr(args, "train_time_limit"))
         for option in ("--train-time-limit", "--seed"):
-            with self.subTest(option=option), redirect_stderr(StringIO()), \
+            with self.subTest(option=option), redirect_stdout(StringIO()), \
                     self.assertRaises(SystemExit) as result:
                 runner.build_parser().parse_args(["anneal", option, "2"])
             self.assertEqual(result.exception.code, 2)
@@ -159,11 +199,13 @@ class OutputAndCliTests(unittest.TestCase):
         self.assertEqual(result.exception.code, 0)
         self.assertTrue(output.getvalue())
         self.assertTrue(all(line.startswith("C ") for line in output.getvalue().splitlines()))
-        with redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit) as result:
+        with redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors, \
+                self.assertRaises(SystemExit) as result:
             runner.build_parser().parse_args(["not-a-dataset"])
         self.assertEqual(result.exception.code, 2)
-        self.assertTrue(errors.getvalue())
-        self.assertTrue(all(line.startswith("C ") for line in errors.getvalue().splitlines()))
+        self.assertEqual(errors.getvalue(), "")
+        self.assertIn("invalid choice", output.getvalue())
+        self.assertTrue(all(line.startswith("C ") for line in output.getvalue().splitlines()))
 
 
 class TrainingImportTests(unittest.TestCase):

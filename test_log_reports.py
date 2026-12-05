@@ -277,18 +277,26 @@ class CommandLineTests(LogFixture):
         path.write_text(record("P", "dataset", dataset), encoding="utf-8")
         return path
 
+    def assert_comments(self, text):
+        self.assertTrue(text)
+        self.assertTrue(all(line.startswith("C ") for line in text.splitlines()), text)
+
     def test_help_does_not_require_pdf_dependencies(self):
         with patch.object(cli, "load_pdf_tools", side_effect=AssertionError("must not import")), \
                 redirect_stdout(StringIO()) as output, self.assertRaises(SystemExit) as result:
             cli.main(["--help"])
         self.assertEqual(result.exception.code, 0)
         self.assertIn("--output-dir", output.getvalue())
+        self.assert_comments(output.getvalue())
 
     def test_missing_logs_are_an_argument_error(self):
-        with redirect_stderr(StringIO()) as output, self.assertRaises(SystemExit) as result:
+        with redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors, \
+                self.assertRaises(SystemExit) as result:
             cli.main([str(Path(self.directory.name) / "absent*.log")])
         self.assertEqual(result.exception.code, 2)
+        self.assertEqual(errors.getvalue(), "")
         self.assertIn("No log files found", output.getvalue())
+        self.assert_comments(output.getvalue())
 
     def test_discovery_accepts_directory_glob_and_file_without_duplicates(self):
         first = self.make_log("a.log")
@@ -304,12 +312,15 @@ class CommandLineTests(LogFixture):
         bad.write_text("unrelated text", encoding="utf-8")
         good = self.make_log("good.log")
         with patch.object(cli, "load_pdf_tools"), patch.object(cli, "write_pdf") as write, \
-                redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors:
+                redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors:
             result = cli.main([str(bad), str(good), "--output-dir", self.directory.name])
         self.assertEqual(result, 1)
         self.assertEqual(write.call_count, 1)
         self.assertEqual(write.call_args.args[0]["source"], str(good.resolve()))
-        self.assertIn("Could not report", errors.getvalue())
+        self.assertEqual(errors.getvalue(), "")
+        self.assertIn("C Could not report", output.getvalue())
+        self.assertIn("C Created", output.getvalue())
+        self.assert_comments(output.getvalue())
 
     def test_batch_continues_after_a_pdf_write_failure(self):
         first = self.make_log("a.log", "first")
@@ -320,8 +331,10 @@ class CommandLineTests(LogFixture):
             result = cli.main([str(first), str(second), "--output-dir", self.directory.name])
         self.assertEqual(result, 1)
         self.assertEqual(write.call_count, 2)
+        self.assertEqual(errors.getvalue(), "")
         self.assertIn("second.pdf", output.getvalue())
-        self.assertIn("disk error", errors.getvalue())
+        self.assertIn("disk error", output.getvalue())
+        self.assert_comments(output.getvalue())
 
     def test_same_dataset_names_get_distinct_safe_pdf_destinations(self):
         first = self.make_log("a.log", "../Same dataset")
