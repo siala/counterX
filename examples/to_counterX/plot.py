@@ -1,7 +1,7 @@
-"""Summarise the counterfactual statistics of every .stats file in a folder as one table.
+"""Summarise the counterfactual statistics of every .stats file in a folder as two tables.
 
 Usage: python plot.py [folder]   (folder defaults to the out/ next to this script)
-Writes the table to results_<month>_<day>_<hour>_<minute>_<second>.pdf next to this script
+Writes the tables to results_<month>_<day>_<hour>_<minute>_<second>.pdf next to this script
 and opens it in Adobe Acrobat.
 One row per dataset; times are mean solver seconds, counts are numbers of examples.
 """
@@ -46,19 +46,22 @@ counts = [c for c in table.columns if "time" not in c]
 table[counts] = table[counts].astype("Int64")  # whole numbers, with "-" for a missing file
 table.index.name = "dataset"
 
-cells = [[("-" if pd.isna(v) else f"{v:.2f}" if isinstance(v, float) else str(v)) for v in r] for r in table.itertuples(index=False)]
-headers = [c.replace(" ", "\n", 1) for c in table.columns]  # "Ind\ntime c0": narrower columns
-fig, ax = plt.subplots(figsize=(16, 0.3 * len(table) + 1.5))
-ax.axis("off")
-ax.set_title(f"Counterfactual results ({folder.name})", fontsize=12)
-grid = ax.table(cellText=cells, rowLabels=list(table.index), colLabels=headers, loc="center", cellLoc="center")
-grid.auto_set_font_size(False)
-grid.set_fontsize(8)
-grid.scale(1, 1.4)
-for (r, c), cell in grid.get_celld().items():
-    if r == 0:
-        cell.set_height(cell.get_height() * 2)  # two-line headers
-        cell.set_text_props(weight="bold")
+fig, axes = plt.subplots(2, 1, figsize=(16, 2 * (0.3 * len(table) + 1.5)))
+fig.suptitle(f"Counterfactual results ({folder.name})", fontsize=12)
+for ax, (kind, short) in zip(axes, (("Individual", "Ind"), ("Global", "Glob"))):
+    subset = table[[c for c in table.columns if c.startswith(short)]]
+    cells = [[("-" if pd.isna(v) else f"{v:.2f}" if isinstance(v, float) else str(v)) for v in r] for r in subset.itertuples(index=False)]
+    headers = [c.replace(" ", "\n", 1) for c in subset.columns]  # "Ind\ntime c0": narrower columns
+    ax.axis("off")
+    ax.set_title(kind, fontsize=12)
+    grid = ax.table(cellText=cells, rowLabels=list(subset.index), colLabels=headers, loc="center", cellLoc="center")
+    grid.auto_set_font_size(False)
+    grid.set_fontsize(8)
+    grid.scale(1, 1.4)
+    for (r, c), cell in grid.get_celld().items():
+        if r == 0:
+            cell.set_height(cell.get_height() * 2)  # two-line headers
+            cell.set_text_props(weight="bold")
 
 pdf = here / f"results_{datetime.now():%m_%d_%H_%M_%S}.pdf"
 fig.savefig(pdf, bbox_inches="tight")

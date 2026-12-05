@@ -9,7 +9,7 @@ Usage:
     result = explainer.solve(time_limit=300)
     x_prime = result["counterfactual_input"]
 
-This implements Section 2 of Paper/paper.tex using DOcplex CP / CP Optimizer.
+This implements Section 3 of Paper/paper.tex using DOcplex CP / CP Optimizer.
 The saved network stays fixed. Domains are supplied explicitly, and every
 changed input coordinate costs one, regardless of the magnitude of the change.
 """
@@ -141,7 +141,9 @@ class IndividualCounterfactuals(_CounterfactualBase):
         follow Explainer.solve; unavailable statistics remain None.
         """
         solution, result = self._solve(time_limit, seed=seed, execfile=execfile)
-        result.update(original_input=list(self.X), counterfactual_input=None)
+        result.update(original_input=list(self.X), counterfactual_input=None,
+                      original_prediction=self.original_prediction,
+                      counterfactual_prediction=None)
         if solution is None:
             return result
 

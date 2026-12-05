@@ -68,6 +68,76 @@ are imposed on other examples. A time-limited feasible solution is a valid flip,
 but is minimum only if optimality is proved.
 
 \clearpage
+\section{Global Counterfactual Explanations for Multiple Inputs}
+\label{sec:global-multiple-counterfactuals}
+
+\textbf{Goal.}
+Given several fixed inputs, find one modified network that flips all their
+predictions while minimizing the number of changed weight entries. The inputs,
+architecture, and all biases remain fixed.
+
+\textbf{Given.}
+Use the trained threshold network from Section~\ref{sec:global-counterfactuals},
+with original weights $\bar w^\ell_{kj}\in\{-1,0,1\}$ and integer biases
+$\bar b^\ell_j$. Let $X=\{x^{(1)},\ldots,x^{(m)}\}\subset\mathbb{Z}^{n_0}$
+be a nonempty finite set of inputs. For each $r=1,\ldots,m$, compute the original
+prediction $y_r=f_{\bar w,\bar b}(x^{(r)})\in\{0,1\}$.
+These predictions may differ across inputs and need not equal their true labels.
+
+\textbf{Decision variables.}
+Use one shared set of weights and change indicators, and separate activations
+for each input:
+\[
+ w^\ell_{kj}\in\{-1,0,1\},\qquad
+ d^\ell_{kj}\in\{0,1\},\qquad
+ a^\ell_{rj}\in\{-1,1\}.
+\]
+Set $a^0_{rk}=x^{(r)}_k$. The variables $w^\ell_{kj}$ and $d^\ell_{kj}$ have no
+input index: all inputs are evaluated by the same modified network.
+
+\textbf{Constraints.}
+For every $r=1,\ldots,m$, $\ell=1,\ldots,L$, and $j=1,\ldots,n_\ell$,
+\begin{align}
+ s^\ell_{rj} &:= \sum_{k=1}^{n_{\ell-1}}w^\ell_{kj}a^{\ell-1}_{rk}
+                   +\bar b^\ell_j, \label{eq:multiple-score}\\
+ a^\ell_{rj}=1 &\iff s^\ell_{rj}\geq 0. \label{eq:multiple-activation}
+\end{align}
+For every edge, count whether its weight changes:
+\begin{equation}
+ d^\ell_{kj}=1 \iff w^\ell_{kj}\neq\bar w^\ell_{kj}.
+ \label{eq:multiple-change}
+\end{equation}
+Require a prediction flip for every supplied input simultaneously:
+\begin{equation}
+ \hat y_r=\frac{a^L_{r1}+1}{2}=1-y_r,
+ \qquad r=1,\ldots,m. \label{eq:multiple-flip}
+\end{equation}
+
+\textbf{Objective.}
+\begin{equation}
+ \min\ \sum_{\ell=1}^{L}\sum_{k=1}^{n_{\ell-1}}\sum_{j=1}^{n_\ell}d^\ell_{kj}.
+ \label{eq:multiple-objective}
+\end{equation}
+Each changed weight costs one, regardless of how many inputs it affects or the
+size of its change. Originally zero weights may also change.
+
+\textbf{Meaning.}
+Every feasible solution defines one network that flips all predictions on $X$;
+conversely, every admissible weight assignment that flips all these predictions
+extends to a feasible solution with exactly its number of changed weights as
+the objective. A proved optimum therefore gives the fewest weight changes
+needed for all flips together. For $m=1$, this recovers
+Section~\ref{sec:global-counterfactuals}. No constraints are imposed on inputs
+outside $X$. Proven infeasibility means no shared weight assignment achieves
+all required flips; a time-limited feasible solution need not be minimum.
+
+\textbf{Example.}
+Let $f(u)=1$ iff $wu\geq0$, with $\bar w=1$ and fixed bias zero.
+For $X=\{-1,1\}$, the original predictions are $0$ and $1$.
+Changing the shared weight to $w=-1$ flips both predictions, at the minimum
+cost of one changed weight.
+
+\clearpage
 \section{Individual Counterfactual Explanations (Input Changes)}
 \label{sec:individual-counterfactuals}
 

@@ -4,15 +4,23 @@ keys/ holds one key per dataset in data/streed; choose one with --key. The expla
 use the trained network in memory; --solution also saves it to a file.
 
 For a balanced sample of the full dataset (20 examples per class by default; the
-run stops with an error, before training, if any class has fewer), it reports two
+run stops with an error, before training, if any class has fewer), it reports three
 kinds of counterfactual explanations, each with the minimum number of changes that
-flips the network's prediction:
-  individual: change input features; the network stays fixed (Paper, Section 2).
-  global:     change network weights; the input stays fixed (Paper, Section 1).
-Each example is one solver call per method, limited by the key's top-level
-"individual_time_limit" or "global_time_limit" (seconds; --individual-time-limit and
---global-time-limit override them; 3 each when neither is set), so N examples take at
-most about N x (individual limit + global limit) of solver time, plus model building.
+flips the required predictions:
+  individual:      change features of each input separately (Paper, Section 3).
+  global:          change weights for each input separately (Paper, Section 1).
+  global_multiple: one shared weight change set flips all sampled inputs together
+                   in a single solver call (Paper, Section 2).
+The first two methods make one solver call per example, limited by the key's
+top-level "individual_time_limit" or "global_time_limit" (seconds; default 3 each).
+The joint solve uses "global_multiple_time_limit", defaulting to 10 seconds.
+The corresponding --individual-time-limit, --global-time-limit,
+and --global-multiple-time-limit options override the key. For N examples the
+counterfactual solver budget is N x (individual limit + global limit) + joint limit,
+plus model building. A feasible result is minimum only when optimality is proved.
+All three methods write to the same output stream. GlobalMultiple* statistics
+describe one joint solve, with GlobalMultipleInputs recording the sample size;
+GlobalMultipleCounterfactual records its rows, predictions, and shared changes.
 Two independent verbosities, both 0 or 1:
   example counterfactuals: the key's top-level "verbosity" (default 0), or --verbosity,
                            which overrides it; 1 prints each example as a C comment.
@@ -47,10 +55,11 @@ lib.__path__.append(str(PROJECT_ROOT / "lib"))
 
 from lib.counterfactual_explanation import Explainer  # noqa: E402
 from lib.experiment import _print_parameters, _unique_fields, read_dataset, run_experiment  # noqa: E402
+from lib.global_counterfactuals import GlobalCounterfactuals  # noqa: E402
 from lib.individual_counterfactuals import IndividualCounterfactuals  # noqa: E402
 from lib.output import ProtocolArgumentParser, comment, emit_record, format_value, run_cli  # noqa: E402
 
-# Each method: name, what it changes, and how to build its explainer for one input.
+# Per-input methods; the shared global solve runs once over all rows below.
 METHODS = (
     ("individual", "features",
      lambda solution, x, domains: IndividualCounterfactuals(solution, x, domains)),
@@ -66,8 +75,10 @@ def use_cpoptimizer_beside_python():
 
 
 # Top-level key fields read here, not by nn2, with the defaults used when neither the
-# command line nor the key sets them. Each command-line option has the same name.
-EXAMPLE_SETTINGS = {"verbosity": 0, "individual_time_limit": 3.0, "global_time_limit": 3.0}
+# command line nor the key sets them.
+# Each command-line option has the same name.
+EXAMPLE_SETTINGS = {"verbosity": 0, "individual_time_limit": 3.0, "global_time_limit": 3.0,
+                    "global_multiple_time_limit": 10.0}
 
 
 @contextmanager
@@ -191,6 +202,10 @@ def main(argv=None):
     parser.add_argument("--global-time-limit", type=float,
                         help="solver seconds for each global counterfactual, i.e. each example; "
                              "overrides the key's global_time_limit (default: the key's, else 3)")
+    parser.add_argument("--global-multiple-time-limit", type=float,
+                        help="solver seconds for one shared global counterfactual over all sampled "
+                             "inputs; overrides the key's global_multiple_time_limit "
+                             "(default: 10 seconds)")
     parser.add_argument("--verbosity", type=int, choices=(0, 1),
                         help="example counterfactuals: 1 prints each one as a comment; overrides the "
                              "key's top-level verbosity (default: the key's, else 0). "
@@ -243,6 +258,7 @@ def main(argv=None):
     emit_record("P", "examples_per_class", args.examples_per_class)
     emit_record("P", "individual_time_limit", time_limits["individual"])
     emit_record("P", "global_time_limit", time_limits["global"])
+    emit_record("P", "global_multiple_time_limit", settings["global_multiple_time_limit"])
     emit_record("P", "counterfactual_verbosity", verbosity)
     emit_record("S", "counterfactual_rows", rows)
 
@@ -281,6 +297,35 @@ def main(argv=None):
         for label in np.unique(y[rows]):
             emit_statistics(f"{method.capitalize()}Class{label}",
                             [record for record in records if record["class"] == label], unit)
+
+    # One shared network must flip every selected input. These are batch statistics,
+    # not per-example averages or separate optimization problems for each class.
+    comment("Computing global_multiple counterfactual: fewest shared weight changes "
+            "that flip every sampled prediction")
+    explainer = GlobalCounterfactuals(network, encoded[rows].tolist())
+    original_predictions = classifier.classes_[np.asarray(explainer.original_predictions, dtype=int)]
+    if not np.array_equal(original_predictions, predicted):
+        raise RuntimeError("The explained batch network disagrees with the trained classifier")
+    outcome = explainer.solve(time_limit=settings["global_multiple_time_limit"], seed=config["seed"])
+    new_predictions = outcome["counterfactual_predictions"]
+    if new_predictions is not None:
+        new_predictions = classifier.classes_[np.asarray(new_predictions, dtype=int)].tolist()
+    record = {
+        "rows": rows, "classes": y[rows].tolist(), "predictions": original_predictions.tolist(),
+        "new_predictions": new_predictions, "status": outcome["status"],
+        "optimal": outcome["optimal"], "changed_weights": outcome["changed_count"],
+        "changes": outcome["changes"], "solver_seconds": outcome["solver_seconds"],
+        "objective_bound": outcome["objective_bound"],
+    }
+    emit_record("S", "GlobalMultipleCounterfactual", record, json_quotes=True)
+    statistics = {
+        "Inputs": len(rows), "Status": outcome["status"], "Optimal": outcome["optimal"],
+        "ChangedWeights": outcome["changed_count"], "ObjectiveBound": outcome["objective_bound"],
+        "SolverTime": outcome["solver_seconds"], "Runtime": outcome["runtime_seconds"],
+        "SearchStatus": outcome["search_status"], "StopCause": outcome["stop_cause"],
+    }
+    for name, value in statistics.items():
+        emit_record("S", f"GlobalMultiple{name}", value)
     return 0
 
 

@@ -23,6 +23,7 @@ from os import PathLike
 import sys
 from time import perf_counter
 
+from docplex.cp.expression import INT_MAX
 from docplex.cp.model import CpoModel
 
 
@@ -66,7 +67,7 @@ def read_network(solution):
 
 
 class _CounterfactualBase:
-    """Shared saved-network semantics and solver reporting for both explainers."""
+    """Shared saved-network semantics and solver reporting for the explainers."""
 
     def __init__(self, solution, X, verbosity=0):
         if (isinstance(verbosity, bool) or not isinstance(verbosity, Integral)
@@ -167,8 +168,6 @@ class _CounterfactualBase:
             "search_status": solution.get_search_status(),
             "stop_cause": solution.get_stop_cause(),
             "optimal": solution.get_solve_status() == "Optimal",
-            "original_prediction": self.original_prediction,
-            "counterfactual_prediction": None,
             "changed_count": None,
             "changes": None,
             "objective_bound": bounds[0] if bounds and isfinite(bounds[0]) else None,
@@ -183,25 +182,19 @@ class _CounterfactualBase:
         return solution if feasible else None, result
 
 
-class Explainer(_CounterfactualBase):
-    """Construct the weight counterfactual for one feature vector (without its label).
+class _WeightCounterfactualBase(_CounterfactualBase):
+    """One set of weight decisions, with a forward pass for each fixed input."""
 
-    verbosity=1 prints CP Optimizer's search log during solve (default 0: quiet).
-    """
-
-    def __init__(self, solution, X, *, verbosity=0):
-        super().__init__(solution, X, verbosity)
-
+    def _build_weight_model(self, inputs, predictions, *, name):
         # All potential scores must fit CP Optimizer's exact integer range.
+        input_bound = max(sum(abs(v) for v in x) for x in inputs)
         for layer, biases in enumerate(self.biases):
-            bound = sum(abs(v) for v in self.X) if layer == 0 else self.n[layer]
-            if bound + max(abs(b) for b in biases) > (1 << 53) - 1:
+            bound = input_bound if layer == 0 else self.n[layer]
+            if bound + max(abs(b) for b in biases) > INT_MAX:
                 raise ValueError("Inputs and biases exceed CP Optimizer's exact integer range")
 
-        self.original_prediction = self.predict(self.original_weights)
-        self.model = CpoModel(name="counterfactual_explanation")
+        self.model = CpoModel(name=name)
         self.weights, self.changed, self.activations = [], [], []
-        previous = self.X
         for layer, matrix in enumerate(self.original_weights):
             weights, changes = [], []
             for source, row in enumerate(matrix):
@@ -218,26 +211,68 @@ class Explainer(_CounterfactualBase):
             self.weights.append(weights)
             self.changed.append(changes)
 
-            activations = []
-            for destination, bias in enumerate(self.biases[layer]):
-                score = self.model.sum(
-                    weights[source][destination] * value
-                    for source, value in enumerate(previous)
-                ) + bias
-                activation = self.model.integer_var(
-                    domain=[self.low_activation, 1], name=f"a_{layer}_{destination}"
-                )
-                self.model.add((activation == 1) == (score >= 0))
-                activations.append(activation)
-            self.activations.append(activations)
-            previous = activations
+        for sample, (x, prediction) in enumerate(zip(inputs, predictions)):
+            previous = x
+            sample_activations = []
+            for layer, weights in enumerate(self.weights):
+                activations = []
+                for destination, bias in enumerate(self.biases[layer]):
+                    score = self.model.sum(
+                        weights[source][destination] * value
+                        for source, value in enumerate(previous)
+                    ) + bias
+                    activation = self.model.integer_var(
+                        domain=[self.low_activation, 1],
+                        name=f"a_{sample}_{layer}_{destination}"
+                    )
+                    self.model.add((activation == 1) == (score >= 0))
+                    activations.append(activation)
+                sample_activations.append(activations)
+                previous = activations
+            self.activations.append(sample_activations)
 
-        original_bit = int(self.original_prediction == self.classes[1])
-        self.model.add((previous[0] == 1) == (1 - original_bit))
+            original_bit = int(prediction == self.classes[1])
+            self.model.add((previous[0] == 1) == (1 - original_bit))
+
+        # A weight is counted once, irrespective of how many inputs it affects.
         self.change_count = self.model.sum(
             flag for layer in self.changed for row in layer for flag in row
         )
         self.model.add(self.model.minimize(self.change_count))
+
+    def _weight_solution(self, solution):
+        """Extract one network and independently recount its changed weight entries."""
+        weights = [[[int(solution[w]) for w in row] for row in layer] for layer in self.weights]
+        changes = []
+        for layer, matrix in enumerate(weights):
+            for source, row in enumerate(matrix):
+                for destination, new_weight in enumerate(row):
+                    old_weight = self.original_weights[layer][source][destination]
+                    if new_weight not in (-1, 0, 1):
+                        raise AssertionError("Solver returned a non-ternary weight")
+                    if old_weight != new_weight:
+                        changes.append(dict(layer=layer, source=source, destination=destination,
+                                            old=old_weight, new=new_weight))
+        if len(changes) != int(solution.get_objective_values()[0]):
+            raise AssertionError("Changed-weight count disagrees with the CP objective")
+        network = deepcopy(self.original)
+        network["W"] = weights
+        return dict(changed_count=len(changes), changes=changes, network=network)
+
+
+class Explainer(_WeightCounterfactualBase):
+    """Construct the weight counterfactual for one feature vector (without its label).
+
+    verbosity=1 prints CP Optimizer's search log during solve (default 0: quiet).
+    """
+
+    def __init__(self, solution, X, *, verbosity=0):
+        super().__init__(solution, X, verbosity)
+        self.original_prediction = self.predict()
+        self._build_weight_model([self.X], [self.original_prediction],
+                                 name="counterfactual_explanation")
+        # Preserve the single-input explainer's layer-by-neuron activation layout.
+        self.activations = self.activations[0]
 
     def predict(self, weights=None):
         """Evaluate this fixed X using Python integer arithmetic and fixed biases."""
@@ -257,28 +292,14 @@ class Explainer(_CounterfactualBase):
         Infeasible or interrupted searches without a solution return None values.
         """
         solution, result = self._solve(time_limit, seed=seed, execfile=execfile)
-        result["network"] = None
+        result.update(original_prediction=self.original_prediction,
+                      counterfactual_prediction=None, network=None)
         if solution is None:
             return result
 
-        weights = [[[int(solution[w]) for w in row] for row in layer] for layer in self.weights]
-        prediction = self.predict(weights)
-        changes = []
-        for layer, matrix in enumerate(weights):
-            for source, row in enumerate(matrix):
-                for destination, new_weight in enumerate(row):
-                    old_weight = self.original_weights[layer][source][destination]
-                    if new_weight not in (-1, 0, 1):
-                        raise AssertionError("Solver returned a non-ternary weight")
-                    if old_weight != new_weight:
-                        changes.append(dict(layer=layer, source=source, destination=destination,
-                                            old=old_weight, new=new_weight))
+        candidate = self._weight_solution(solution)
+        prediction = self.predict(candidate["network"]["W"])
         if prediction == self.original_prediction:
             raise AssertionError("Returned network does not flip the original prediction")
-        if len(changes) != int(solution.get_objective_values()[0]):
-            raise AssertionError("Changed-weight count disagrees with the CP objective")
-        network = deepcopy(self.original)
-        network["W"] = weights
-        result.update(counterfactual_prediction=prediction, changed_count=len(changes),
-                      changes=changes, network=network)
+        result.update(candidate, counterfactual_prediction=prediction)
         return result
