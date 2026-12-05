@@ -9,6 +9,10 @@ kinds of counterfactual explanations, each with the minimum number of changes th
 flips the network's prediction:
   individual: change input features; the network stays fixed (Paper, Section 2).
   global:     change network weights; the input stays fixed (Paper, Section 1).
+Each example is one solver call per method, limited by the key's top-level
+"individual_time_limit" or "global_time_limit" (seconds; --individual-time-limit and
+--global-time-limit override them; 3 each when neither is set), so N examples take at
+most about N x (individual limit + global limit) of solver time, plus model building.
 Two independent verbosities, both 0 or 1:
   example counterfactuals: the key's top-level "verbosity" (default 0), or --verbosity,
                            which overrides it; 1 prints each example as a C comment.
@@ -20,6 +24,7 @@ Run with counterX's .venv; nn2 is used in place from NN2_ROOT (default ~/git/nn2
 from collections import Counter
 from contextlib import contextmanager
 import json
+from math import inf
 import os
 from pathlib import Path
 from statistics import fmean
@@ -60,26 +65,51 @@ def use_cpoptimizer_beside_python():
         os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
 
 
-@contextmanager
-def key_without_example_verbosity(key):
-    """Yield (key nn2 can read, the top-level "verbosity" or None).
+# Top-level key fields read here, not by nn2, with the defaults used when neither the
+# command line nor the key sets them. Each command-line option has the same name.
+EXAMPLE_SETTINGS = {"verbosity": 0, "individual_time_limit": 3.0, "global_time_limit": 3.0}
 
-    nn2 rejects top-level fields beside "parameters", so a key with the example
-    verbosity is rewritten without it, beside the original so relative paths
-    resolve the same way, and deleted afterwards. parameters.verbosity is kept.
+
+@contextmanager
+def key_without_example_settings(key):
+    """Yield (key nn2 can read, the EXAMPLE_SETTINGS fields the key sets).
+
+    nn2 rejects top-level fields it does not know, so a key with any of these is
+    rewritten without them, beside the original so relative paths resolve the same
+    way, and deleted afterwards. parameters.verbosity, nn2's solver verbosity, is kept.
     """
     settings = json.loads(key.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
-    if not isinstance(settings, dict) or "verbosity" not in settings:
-        yield key, None
+    found = {name: settings.pop(name) for name in EXAMPLE_SETTINGS
+             if isinstance(settings, dict) and name in settings}
+    if not found:
+        yield key, {}
         return
-    verbosity = settings.pop("verbosity")
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=key.parent, prefix=f".{key.stem}.",
                                      suffix=".key", delete=False) as stripped:
         json.dump(settings, stripped)
     try:
-        yield Path(stripped.name), verbosity
+        yield Path(stripped.name), found
     finally:
         os.unlink(stripped.name)
+
+
+def example_settings(args, key_settings):
+    """Each EXAMPLE_SETTINGS value from the command line, else the key, else its default."""
+    settings = {}
+    for name, default in EXAMPLE_SETTINGS.items():
+        if getattr(args, name) is not None:
+            value, source = getattr(args, name), f"--{name.replace('_', '-')}"
+        else:
+            value, source = key_settings.get(name, default), f"the key's {name}"
+        if name == "verbosity":
+            if type(value) is not int or value not in (0, 1):
+                sys.exit(f"Error: {source} must be 0 or 1, not {value!r}")
+        elif isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < inf:
+            sys.exit(f"Error: {source} must be a positive number of seconds, not {value!r}")
+        else:
+            value = float(value)
+        settings[name] = value
+    return settings
 
 
 def read_full_dataset(data):
@@ -155,15 +185,19 @@ def main(argv=None):
     parser.add_argument("--examples-per-class", type=int, default=20,
                         help="examples sampled from each class; every class must have this many "
                              "(default: 20)")
-    parser.add_argument("--time-limit", type=float, default=60.0,
-                        help="solver seconds per counterfactual (default: 60)")
+    parser.add_argument("--individual-time-limit", type=float,
+                        help="solver seconds for each individual counterfactual, i.e. each example; "
+                             "overrides the key's individual_time_limit (default: the key's, else 3)")
+    parser.add_argument("--global-time-limit", type=float,
+                        help="solver seconds for each global counterfactual, i.e. each example; "
+                             "overrides the key's global_time_limit (default: the key's, else 3)")
     parser.add_argument("--verbosity", type=int, choices=(0, 1),
                         help="example counterfactuals: 1 prints each one as a comment; overrides the "
                              "key's top-level verbosity (default: the key's, else 0). "
                              "The solver's verbosity stays in the key's parameters")
     args = parser.parse_args(argv)
-    if args.examples_per_class <= 0 or not args.time_limit > 0:
-        parser.error("--examples-per-class and --time-limit must be positive")
+    if args.examples_per_class <= 0:
+        parser.error("--examples-per-class must be positive")
     use_cpoptimizer_beside_python()
 
     full_dataset = []  # (X, y), read by print_parameters before training
@@ -177,11 +211,12 @@ def main(argv=None):
         full_dataset[:] = X, y
 
     # Train exactly as nn2's experiment.py does with this key.
-    with key_without_example_verbosity(args.key) as (key, key_verbosity):
-        if key_verbosity is not None and (type(key_verbosity) is not int or key_verbosity not in (0, 1)):
-            raise ValueError(f"The key's top-level verbosity must be 0 or 1, not {key_verbosity!r}")
-        verbosity = next(value for value in (args.verbosity, key_verbosity, 0) if value is not None)
+    with key_without_example_settings(args.key) as (key, key_settings):
+        settings = example_settings(args, key_settings)
         result = run_experiment(key, on_parameters=print_parameters)
+    verbosity = settings["verbosity"]
+    time_limits = {"individual": settings["individual_time_limit"],
+                   "global": settings["global_time_limit"]}
     for name, value in result["statistics"].records().items():
         if value is not None:
             emit_record("S", name, value, json_quotes=True)
@@ -206,7 +241,8 @@ def main(argv=None):
     rows = sample_rows(y, args.examples_per_class, config["seed"])
     predicted = classifier.predict(X[rows])
     emit_record("P", "examples_per_class", args.examples_per_class)
-    emit_record("P", "counterfactual_time_limit", args.time_limit)
+    emit_record("P", "individual_time_limit", time_limits["individual"])
+    emit_record("P", "global_time_limit", time_limits["global"])
     emit_record("P", "counterfactual_verbosity", verbosity)
     emit_record("S", "counterfactual_rows", rows)
 
@@ -221,7 +257,7 @@ def main(argv=None):
             explainer = make_explainer(network, encoded[row].tolist(), domains)
             if classifier.classes_[explainer.original_prediction] != prediction:
                 raise RuntimeError(f"Row {row}: the explained network disagrees with the trained classifier")
-            outcome = explainer.solve(time_limit=args.time_limit, seed=config["seed"])
+            outcome = explainer.solve(time_limit=time_limits[method], seed=config["seed"])
             changes = outcome["changes"]
             if changes is not None and method == "individual":
                 changes = [{"feature": change["feature"],
