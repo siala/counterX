@@ -3,6 +3,8 @@
 # Each key's records go to out/<key>.stats; a failed key is recorded there and the others still run.
 # The script puts itself in the background: the terminal comes back at once, and closing it does not
 # stop the run. Its progress goes to run.log.
+# All command-line options are forwarded to each dataset, for example:
+# ./run.sh --global-budgeted-k 3 --global-budgeted-time-limit 20
 cd "$(dirname "$0")"
 
 if [ -z "$RUN_DETACHED" ]; then
@@ -24,7 +26,7 @@ for key in keys/*.key; do
         sleep 1
     done
     echo "$(date +%H:%M:%S) start $name"
-    "$python" example_counterfactuals.py --key "$key" > "out/$name.stats" 2>&1 &
+    "$python" -B example_counterfactuals.py --key "$key" "$@" > "out/$name.stats" 2>&1 &
 done
 wait  # the background run ends only when every key has finished
 echo "$(date +%H:%M:%S) all keys finished"

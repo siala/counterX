@@ -1,14 +1,16 @@
-"""Summarise counterfactual statistics in three PDF pages, one table per method.
+"""Summarise counterfactual statistics in four PDF pages, one table per method.
 
 Usage: python plot.py [folder]   (folder defaults to the out/ next to this script)
 Writes the tables to PDFs/results_<month>_<day>_<hour>_<minute>_<second>.pdf next to this script
 and opens it in Adobe Acrobat, or the default PDF viewer if Acrobat is unavailable.
-Pages: individual, global (single input), and global multi-input.
+Pages: individual, global (single input), global multi-input, and budgeted global.
 One row per dataset. The first two pages report mean solver seconds, mean changed
 features/weights overall and by true class, and counts of examples. Change means
 include solved examples only, including feasible results without proved optimality.
 The third reports one shared solve over all sampled inputs, with one shared weight
-change count and no per-class averages. Every page includes the trained network's
+change count and no per-class averages. The fourth maximizes the number of flipped
+inputs under a weight budget, showing achieved flips and their upper bound.
+Every page includes the trained network's
 total weight count (including zeros, excluding biases). Missing or unreported
 values are shown as "-".
 """
@@ -53,6 +55,14 @@ def row(stats):
         out[f"Multi {label}"] = pd.to_numeric(stats.get(f"GlobalMultiple{name}"), errors="coerce")
     status = stats.get("GlobalMultipleStatus")
     out["Multi status"] = None if status in (None, "NA") else status
+    for name, label in (("Inputs", "inputs"), ("WeightBudget", "budget"),
+                        ("FlippedInputs", "flipped inputs"), ("FlipRate", "flip rate"),
+                        ("ChangedWeights", "changed weights"), ("ObjectiveBound", "upper bound"),
+                        ("SolverTime", "solver time"), ("Runtime", "elapsed time")):
+        out[f"Budget {label}"] = pd.to_numeric(stats.get(f"GlobalBudgeted{name}"), errors="coerce")
+    for name, label in (("Status", "status"), ("BudgetMode", "mode")):
+        value = stats.get(f"GlobalBudgeted{name}")
+        out[f"Budget {label}"] = None if value in (None, "NA") else value
     return out
 
 
@@ -61,6 +71,10 @@ def cell_value(value, column):
         return "-"
     if column.endswith("status"):
         return str(value)
+    if column.endswith("mode"):
+        return {"at_most": "at most", "exact": "exactly"}.get(value, str(value))
+    if column.endswith("flip rate"):
+        return f"{100 * value:.1f}%"
     if "time" in column or "mean changes" in column:
         return f"{value:.2f}"
     return str(int(value)) if float(value).is_integer() else f"{value:.2f}"
@@ -79,6 +93,8 @@ def write_report(folder, pdf):
          "Mean times include all solver calls; mean changes include returned counterfactuals only."),
         ("Global multi-input counterfactual explanations", "Multi",
          "One shared solve per dataset; changed weights are minimal only when status is Optimal."),
+        ("Budgeted global counterfactual explanations", "Budget",
+         "One shared solve per dataset; achieved flips are maximal only when status is Optimal."),
     )
     with PdfPages(pdf) as report:
         for title, short, note in pages:
@@ -87,6 +103,13 @@ def write_report(folder, pdf):
                            ("inputs", "status", "changed weights", "lower bound", "solver time", "elapsed time")]
                 headers = ["Inputs", "Status", "Shared changed\nweights", "Lower\nbound",
                            "Solver time\n(s)", "Elapsed time\n(s)"]
+            elif short == "Budget":
+                columns = [f"Budget {name}" for name in
+                           ("budget", "mode", "inputs", "status", "flipped inputs", "flip rate",
+                            "changed weights", "upper bound", "solver time", "elapsed time")]
+                headers = ["Weight budget\n(k)", "Budget\nmode", "Inputs", "Status",
+                           "Achieved\nflips", "Flipped\ninputs (%)", "Shared changed\nweights",
+                           "Upper bound\non flips", "Solver time\n(s)", "Elapsed time\n(s)"]
             else:
                 classes = sorted(int(c.split(" time c")[1]) for c in table.columns
                                  if c.startswith(f"{short} time c"))
@@ -102,15 +125,19 @@ def write_report(folder, pdf):
             columns = ["network weights"] + columns
             headers = ["Network\nweights"] + headers
             subset = table.reindex(columns=columns)
-            fig, ax = plt.subplots(figsize=(16, max(4, 0.3 * len(table) + 1.5)))
+            fig, ax = plt.subplots(figsize=(16, max(6, 0.3 * len(table) + 1.5)))
             fig.subplots_adjust(left=0.16, right=0.98, top=0.82, bottom=0.08)
             fig.suptitle(title, fontsize=14, y=0.97)
             fig.text(0.5, 0.91, f"{folder.name} | {note}", ha="center", fontsize=9)
             fig.text(0.5, 0.87, "Network weights include zero-valued entries and exclude biases.",
                      ha="center", fontsize=8)
-            footer = ("Shared weights serve all classes; no per-class averages are recorded."
-                      if short == "Multi" else
-                      "Class columns use true labels; feasible counterfactuals need not be minimal.")
+            if short == "Budget":
+                footer = ("Flips compare predictions with the original network; feasible flip counts "
+                          "may improve. Weight changes are not minimized.")
+            elif short == "Multi":
+                footer = "Shared weights serve all classes; no per-class averages are recorded."
+            else:
+                footer = "Class columns use true labels; feasible counterfactuals need not be minimal."
             fig.text(0.5, 0.03, f"{footer}   - = missing or unreported", ha="center", fontsize=8)
             ax.axis("off")
             if subset.empty:
@@ -125,7 +152,7 @@ def write_report(folder, pdf):
                 grid.scale(1, 1.4)
                 for (r, c), cell in grid.get_celld().items():
                     if r == 0:
-                        cell.set_height(cell.get_height() * (2 if short == "Multi" else 2.6))
+                        cell.set_height(cell.get_height() * (2 if short in ("Multi", "Budget") else 2.6))
                         cell.set_text_props(weight="bold")
             report.savefig(fig)
             plt.close(fig)

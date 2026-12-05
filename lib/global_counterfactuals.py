@@ -18,25 +18,12 @@ from collections.abc import Mapping
 from .counterfactual_explanation import _WeightCounterfactualBase
 
 
-class GlobalCounterfactuals(_WeightCounterfactualBase):
-    """Find one weight counterfactual for a nonempty batch of fixed inputs.
-
-    solution is a .sol path, nn2 JSON data, or a trained nn2 network object.
-    X contains integer feature vectors without class labels; even a singleton
-    batch must be two-dimensional, e.g. [[1, 0]]. Rows are copied, their order
-    is preserved, and duplicates are allowed.
-
-    Both saved activation conventions (low_activation=-1 or 0) and arbitrary
-    pairs of integer class labels are respected. Weights and change indicators
-    are shared across inputs; activations are indexed by input, layer, neuron.
-    verbosity=1 prints CP Optimizer's search log during solve (default 0: quiet).
-    """
+class _GlobalCounterfactualBase(_WeightCounterfactualBase):
+    """Shared validation and prediction for a nonempty batch of fixed inputs."""
 
     def __init__(self, solution, X, *, verbosity=0):
         super().__init__(solution, X, verbosity)
         self.original_predictions = self.predict()
-        self._build_weight_model(self.X, self.original_predictions,
-                                 name="global_counterfactuals")
 
     def _validated_input(self, X):
         """Copy a nonempty batch and validate every row using the single-input rules."""
@@ -62,6 +49,26 @@ class GlobalCounterfactuals(_WeightCounterfactualBase):
     def predict(self, weights=None):
         """Evaluate every fixed row with Python integers, returning labels in input order."""
         return [self._predict(x, weights) for x in self.X]
+
+
+class GlobalCounterfactuals(_GlobalCounterfactualBase):
+    """Find one weight counterfactual for a nonempty batch of fixed inputs.
+
+    solution is a .sol path, nn2 JSON data, or a trained nn2 network object.
+    X contains integer feature vectors without class labels; even a singleton
+    batch must be two-dimensional, e.g. [[1, 0]]. Rows are copied, their order
+    is preserved, and duplicates are allowed.
+
+    Both saved activation conventions (low_activation=-1 or 0) and arbitrary
+    pairs of integer class labels are respected. Weights and change indicators
+    are shared across inputs; activations are indexed by input, layer, neuron.
+    verbosity=1 prints CP Optimizer's search log during solve (default 0: quiet).
+    """
+
+    def __init__(self, solution, X, *, verbosity=0):
+        super().__init__(solution, X, verbosity=verbosity)
+        self._build_weight_model(self.X, self.original_predictions,
+                                 name="global_counterfactuals")
 
     def solve(self, time_limit=300, *, seed=2027, execfile=None):
         """Return one modified network and predictions for every supplied input.

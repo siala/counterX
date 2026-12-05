@@ -145,7 +145,7 @@ class _CounterfactualBase:
         return self.classes[int(previous[0] == 1)]
 
     def _solve(self, time_limit, *, seed, execfile):
-        """C Use CP Optimizer's default tolerances and guard solution extraction."""
+        """Solve with the model's tolerances and guard solution extraction."""
         if (isinstance(time_limit, bool) or not isinstance(time_limit, Real)
                 or not isfinite(time_limit) or time_limit <= 0):
             raise ValueError("time_limit must be a finite positive number of seconds")
@@ -185,7 +185,8 @@ class _CounterfactualBase:
 class _WeightCounterfactualBase(_CounterfactualBase):
     """One set of weight decisions, with a forward pass for each fixed input."""
 
-    def _build_weight_model(self, inputs, predictions, *, name):
+    def _build_weight_constraints(self, inputs, *, name):
+        """Build shared weight decisions and every forward pass, without an objective."""
         # All potential scores must fit CP Optimizer's exact integer range.
         input_bound = max(sum(abs(v) for v in x) for x in inputs)
         for layer, biases in enumerate(self.biases):
@@ -211,7 +212,7 @@ class _WeightCounterfactualBase(_CounterfactualBase):
             self.weights.append(weights)
             self.changed.append(changes)
 
-        for sample, (x, prediction) in enumerate(zip(inputs, predictions)):
+        for sample, x in enumerate(inputs):
             previous = x
             sample_activations = []
             for layer, weights in enumerate(self.weights):
@@ -231,17 +232,21 @@ class _WeightCounterfactualBase(_CounterfactualBase):
                 previous = activations
             self.activations.append(sample_activations)
 
-            original_bit = int(prediction == self.classes[1])
-            self.model.add((previous[0] == 1) == (1 - original_bit))
-
         # A weight is counted once, irrespective of how many inputs it affects.
         self.change_count = self.model.sum(
             flag for layer in self.changed for row in layer for flag in row
         )
+
+    def _build_weight_model(self, inputs, predictions, *, name):
+        """Require every prediction to flip and minimize the shared change count."""
+        self._build_weight_constraints(inputs, name=name)
+        for activations, prediction in zip(self.activations, predictions):
+            original_bit = int(prediction == self.classes[1])
+            self.model.add((activations[-1][0] == 1) == (1 - original_bit))
         self.model.add(self.model.minimize(self.change_count))
 
-    def _weight_solution(self, solution):
-        """Extract one network and independently recount its changed weight entries."""
+    def _weight_solution(self, solution, *, check_change_objective=True):
+        """Extract weights and recount changes; check the objective when it counts changes."""
         weights = [[[int(solution[w]) for w in row] for row in layer] for layer in self.weights]
         changes = []
         for layer, matrix in enumerate(weights):
@@ -253,7 +258,7 @@ class _WeightCounterfactualBase(_CounterfactualBase):
                     if old_weight != new_weight:
                         changes.append(dict(layer=layer, source=source, destination=destination,
                                             old=old_weight, new=new_weight))
-        if len(changes) != int(solution.get_objective_values()[0]):
+        if check_change_objective and len(changes) != int(solution.get_objective_values()[0]):
             raise AssertionError("Changed-weight count disagrees with the CP objective")
         network = deepcopy(self.original)
         network["W"] = weights

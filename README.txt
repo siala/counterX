@@ -131,7 +131,85 @@ experiment failed. Reports for the remaining readable files are still generated.
 Run the report checks with:
 python -m unittest -v test_log_reports
 
-Individual counterfactuals (Paper/paper.tex, Section 2)
+Full counterfactual example pipeline
+
+examples/to_counterX/example_counterfactuals.py trains once and evaluates four
+methods on the same balanced sample: individual feature changes, single-input
+weight changes, shared weight changes that flip every input, and shared weight
+changes that maximize flips under a budget.
+
+Run one dataset from the project root:
+.venv/bin/python -B examples/to_counterX/example_counterfactuals.py --key examples/to_counterX/keys/anneal.key --global-budgeted-k 3
+
+The bundled keys set global_budgeted_k to 3, global_budgeted_exact to false,
+and global_budgeted_time_limit to 20 seconds. These are top-level example
+settings; they do not change nn2 training parameters. Override them with
+--global-budgeted-k, --[no-]global-budgeted-exact, and
+--global-budgeted-time-limit. With no setting in a key, the budgeted defaults
+are k=3, at most k changes, and 10 solver seconds. A budget larger than the
+trained network's weight count is rejected before counterfactual evaluation.
+
+Launch all datasets in the background, forwarding the same overrides to each:
+./examples/to_counterX/run.sh --global-budgeted-k 3 --global-budgeted-time-limit 20
+
+Progress goes to examples/to_counterX/run.log and each dataset's records go to
+examples/to_counterX/out/<dataset>.stats. GlobalBudgetedCounterfactual records
+the sampled rows, predictions, shared edits, flipped_indices within the sample,
+and flipped_rows in the original dataset. GlobalBudgetedFlippedInputs is the
+achieved flip count, GlobalBudgetedFlipRate is its fraction of sampled inputs,
+and GlobalBudgetedObjectiveBound is an upper bound on the maximum flip count.
+A zero-flip incumbent is distinct from an interrupted search with no incumbent.
+
+Generate the four-page report (one table per method):
+.venv/bin/python -B examples/to_counterX/plot.py
+
+Reports go to examples/to_counterX/PDFs/. The fourth page shows each dataset's
+weight budget and mode, achieved flips and percentage, shared changes, upper
+bound, status, and timing. Older logs without budgeted results show missing
+values; rerun the experiments to obtain measurements for the new method.
+
+Tests:
+.venv/bin/python -B -m unittest -v test_example_counterfactuals test_example_counterfactual_plots
+
+Budgeted global counterfactuals (Paper/paper.tex, Section 3)
+
+from lib.budgeted_global_counterfactuals import BudgetedGlobalCounterfactuals
+
+# One modified network is shared by all these fixed input rows.
+network = {"W": [[[1], [1], [1]]], "b": [[0]], "low_activation": -1}
+X = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]]
+explainer = BudgetedGlobalCounterfactuals(network, X, k=3)
+result = explainer.solve(time_limit=300)
+print(result["status"], result["flipped_count"])
+print(result["flipped_indices"])
+print(result["network"])
+
+This maximizes the number of predictions that differ from the original network
+while changing at most k weight entries. Use exact=True in the constructor to
+require exactly k changes. k must be an integer between zero and the total
+number of weight entries. Each changed entry costs one, including originally
+zero weights; the inputs, biases, and architecture stay fixed. The first
+argument can also be a .sol path or a trained nn2 network object.
+
+X must be a nonempty two-dimensional batch without class labels. Rows retain
+their order, and duplicates count separately. flipped_indices are zero-based
+row indices; flipped_count is the maximized objective. changed_count and
+changes report the actual weight edits. There is no secondary minimization of
+weight changes. Both original_predictions and counterfactual_predictions are
+returned in input order. Supplied data is not modified.
+
+objective_bound is an upper bound on the maximum flip count. Optimal certifies
+the maximum using zero absolute and relative optimality gaps; Feasible gives
+an incumbent that may be improved. Without an incumbent, network, changes,
+changed_count, counterfactual_predictions, flipped_count, and flipped_indices
+are None. A valid zero-flip result returns a network and an empty index list.
+Results also include weight_budget, exact_budget, timing, solver statistics,
+and search/stop status, as with the other explainers.
+
+Tests:
+python -m unittest -v test_budgeted_global_counterfactuals
+
+Individual counterfactuals (Paper/paper.tex, Section 4)
 
 from lib.individual_counterfactuals import IndividualCounterfactuals
 
