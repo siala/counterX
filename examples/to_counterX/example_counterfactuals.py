@@ -21,6 +21,8 @@ plus model building. A feasible result is minimum only when optimality is proved
 All three methods write to the same output stream. GlobalMultiple* statistics
 describe one joint solve, with GlobalMultipleInputs recording the sample size;
 GlobalMultipleCounterfactual records its rows, predictions, and shared changes.
+NetworkWeights reports the number of weight entries in the trained network,
+including zero-valued weights and excluding biases; it is common to all methods.
 Two independent verbosities, both 0 or 1:
   example counterfactuals: the key's top-level "verbosity" (default 0), or --verbosity,
                            which overrides it; 1 prints each example as a C comment.
@@ -53,7 +55,7 @@ import lib  # noqa: E402
 
 lib.__path__.append(str(PROJECT_ROOT / "lib"))
 
-from lib.counterfactual_explanation import Explainer  # noqa: E402
+from lib.counterfactual_explanation import Explainer, read_network  # noqa: E402
 from lib.experiment import _print_parameters, _unique_fields, read_dataset, run_experiment  # noqa: E402
 from lib.global_counterfactuals import GlobalCounterfactuals  # noqa: E402
 from lib.individual_counterfactuals import IndividualCounterfactuals  # noqa: E402
@@ -241,6 +243,8 @@ def main(argv=None):
 
     # The explainers take the trained network object itself; a file is written only on request.
     network = classifier.network_
+    weight_count = sum(len(row) for matrix in read_network(network)["W"] for row in matrix)
+    emit_record("S", "NetworkWeights", weight_count)
     if args.solution is not None:
         network.to_json(args.solution)
         emit_record("P", "solution_file", str(args.solution.resolve()))

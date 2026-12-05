@@ -138,6 +138,80 @@ Changing the shared weight to $w=-1$ flips both predictions, at the minimum
 cost of one changed weight.
 
 \clearpage
+\section{Global Counterfactual Explanations with a Weight Budget}
+\label{sec:global-budget-counterfactuals}
+
+\textbf{Goal.}
+Given several fixed inputs and a budget of $K$ weight changes, find one modified
+network that flips the largest possible number of their predictions. The inputs,
+architecture, and all biases remain fixed.
+
+\textbf{Given.}
+Use the trained threshold network, inputs $X=\{x^{(1)},\ldots,x^{(m)}\}$, and
+original predictions $y_r$ from Section~\ref{sec:global-multiple-counterfactuals}.
+Let $N_w=\sum_{\ell=1}^{L}n_{\ell-1}n_\ell$ be the number of weight entries and
+let $K\in\{0,\ldots,N_w\}$ be the allowed number of changes, for example $K=3$.
+The capital $K$ distinguishes this budget from the neuron index $k$.
+
+\textbf{Decision variables.}
+Use shared weights and change indicators, separate activations for each input,
+and a Boolean flip indicator $z_r$:
+\[
+ w^\ell_{kj}\in\{-1,0,1\},\qquad
+ d^\ell_{kj}\in\{0,1\},\qquad
+ a^\ell_{rj}\in\{-1,1\},\qquad z_r\in\{0,1\}.
+\]
+Set $a^0_{rk}=x^{(r)}_k$. All inputs are evaluated by the same modified network.
+
+\textbf{Constraints.}
+Enforce the forward pass \eqref{eq:multiple-score}--\eqref{eq:multiple-activation}
+for every input and the weight-change equivalence \eqref{eq:multiple-change}
+for every edge. Limit the total number of changed entries:
+\begin{equation}
+ \sum_{\ell=1}^{L}\sum_{k=1}^{n_{\ell-1}}\sum_{j=1}^{n_\ell}d^\ell_{kj}\leq K.
+ \label{eq:budget-changes}
+\end{equation}
+Each changed entry costs one, including an originally zero weight, regardless
+of its change magnitude or how many inputs it affects. If \emph{exactly} $K$
+entries must change, replace $\leq K$ by $=K$ in \eqref{eq:budget-changes}.
+Replace the all-input flip requirement \eqref{eq:multiple-flip} by
+\begin{equation}
+ \hat y_r=\frac{a^L_{r1}+1}{2},\qquad
+ z_r=1\iff\hat y_r\neq y_r,
+ \qquad r=1,\ldots,m.
+ \label{eq:budget-flips}
+\end{equation}
+Thus $z_r=1$ precisely when input $r$ flips, and $z_r=0$ when its prediction
+is unchanged; no input is required to flip in advance.
+
+\textbf{Objective.}
+\begin{equation}
+ \max\ \sum_{r=1}^{m}z_r.
+ \label{eq:budget-objective}
+\end{equation}
+
+\textbf{Meaning.}
+Every feasible solution defines one network with at most $K$ changed weights,
+and its objective is exactly the number of flipped predictions on $X$.
+Conversely, every weight assignment within this budget extends to such a
+solution. A proved optimum therefore gives the maximum number of inputs
+whose outputs can be flipped together. Return the modified weights and the
+flipped subset $\{x^{(r)}\in X:z_r=1\}$.
+The unchanged network is feasible, and $K=0$ gives zero flips.
+All $m$ inputs can flip within the budget exactly when the problem in
+Section~\ref{sec:global-multiple-counterfactuals} has a feasible solution using
+at most $K$ changes. No constraints are imposed on inputs outside $X$.
+A time-limited feasible solution gives an achieved flip count, but not
+necessarily the maximum.
+
+\textbf{Example.}
+Let $f_w(u)=1$ iff $w_1u_1+w_2u_2\geq0$, with original weights $(1,1)$,
+zero bias, and $X=\{(1,0),(0,1),(1,1)\}$. All original predictions are $1$.
+With $K=1$, changing either weight to $-1$ flips only its corresponding unit
+input; the score on $(1,1)$ is zero, so the maximum is one flip.
+With $K=2$, weights $(-1,-1)$ flip all three inputs.
+
+\clearpage
 \section{Individual Counterfactual Explanations (Input Changes)}
 \label{sec:individual-counterfactuals}
 

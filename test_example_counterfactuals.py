@@ -86,7 +86,9 @@ class CombinedExperimentTests(unittest.TestCase):
         seed = 17
         rows = example.sample_rows(y, 1, seed)
         original_codes = X[rows, 0].tolist()
-        network = object()
+        # Six weight entries (four zero), plus three biases that must not be counted.
+        network = {"W": [[[1, 0], [0, 0]], [[1], [0]]],
+                   "b": [[0, 0], [0]], "low_activation": -1}
         classifier = SimpleNamespace(
             network_=network, classes_=classes, binary_features_=np.array([0]),
             _prediction_input=Mock(return_value=encoded),
@@ -169,6 +171,7 @@ class CombinedExperimentTests(unittest.TestCase):
         records, rows, predictions, batch = self.run_example()
         batch.solve.assert_called_once_with(time_limit=10.0, seed=17)
         self.assertEqual(records[("P", "global_multiple_time_limit")], "10.0")
+        self.assertEqual(records[("S", "NetworkWeights")], "6")
         self.assertEqual(records[("S", "IndividualExamples")], "2")
         self.assertEqual(records[("S", "GlobalExamples")], "2")
         self.assertEqual(records[("S", "GlobalMultipleInputs")], "2")
