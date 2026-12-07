@@ -1,9 +1,9 @@
 """Flip every supplied prediction with a minimum shared set of weight changes.
 
 Usage:
-    from lib.global_counterfactuals import GlobalCounterfactuals
+    from lib.global_counterfactuals_multiple_inputs import GlobalCounterfactualsMultipleInputs
 
-    explainer = GlobalCounterfactuals(solution, [[-1], [1]], verbosity=0)
+    explainer = GlobalCounterfactualsMultipleInputs(solution, [[-1], [1]], verbosity=0)
     result = explainer.solve(time_limit=300)
     modified_network = result["network"]
 
@@ -13,45 +13,10 @@ weights must flip every row's original prediction, and each modified weight
 costs one. Inputs outside the supplied batch are unconstrained.
 """
 
-from collections.abc import Mapping
-
-from .counterfactual_explanation import _WeightCounterfactualBase
+from ._counterfactuals_base import _GlobalCounterfactualBase
 
 
-class _GlobalCounterfactualBase(_WeightCounterfactualBase):
-    """Shared validation and prediction for a nonempty batch of fixed inputs."""
-
-    def __init__(self, solution, X, *, verbosity=0):
-        super().__init__(solution, X, verbosity)
-        self.original_predictions = self.predict()
-
-    def _validated_input(self, X):
-        """Copy a nonempty batch and validate every row using the single-input rules."""
-        message = "X must be a nonempty two-dimensional sequence of integer feature vectors"
-        if isinstance(X, (str, bytes, Mapping)):
-            raise ValueError(message)
-        try:
-            rows = list(X)
-        except TypeError as error:
-            raise ValueError(message) from error
-        if not rows:
-            raise ValueError(message)
-        inputs = []
-        for index, row in enumerate(rows):
-            if isinstance(row, (str, bytes, Mapping)):
-                raise ValueError(f"X[{index}] must be a one-dimensional integer feature vector")
-            try:
-                inputs.append(super()._validated_input(row))
-            except ValueError as error:
-                raise ValueError(f"Invalid input row X[{index}]: {error}") from error
-        return inputs
-
-    def predict(self, weights=None):
-        """Evaluate every fixed row with Python integers, returning labels in input order."""
-        return [self._predict(x, weights) for x in self.X]
-
-
-class GlobalCounterfactuals(_GlobalCounterfactualBase):
+class GlobalCounterfactualsMultipleInputs(_GlobalCounterfactualBase):
     """Find one weight counterfactual for a nonempty batch of fixed inputs.
 
     solution is a .sol path, nn2 JSON data, or a trained nn2 network object.
@@ -68,7 +33,7 @@ class GlobalCounterfactuals(_GlobalCounterfactualBase):
     def __init__(self, solution, X, *, verbosity=0):
         super().__init__(solution, X, verbosity=verbosity)
         self._build_weight_model(self.X, self.original_predictions,
-                                 name="global_counterfactuals")
+                                 name="global_counterfactuals_multiple_inputs")
 
     def solve(self, time_limit=300, *, seed=2027, execfile=None):
         """Return one modified network and predictions for every supplied input.
@@ -80,8 +45,8 @@ class GlobalCounterfactuals(_GlobalCounterfactualBase):
         flips are independently checked using Python integer arithmetic.
 
         Timing, bounds, solver statistics, search/stop status, and optimality
-        follow Explainer.solve. A feasible incumbent is returned even if
-        optimality is unproved. Infeasible or interrupted searches with no
+        follow GlobalCounterfactualsSingleInput.solve. A feasible incumbent is
+        returned even if optimality is unproved. Infeasible or interrupted searches with no
         solution return None for network, counterfactual_predictions, changes,
         and changed_count. Separate flips may exist without a shared solution.
         """

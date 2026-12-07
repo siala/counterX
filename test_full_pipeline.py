@@ -1,6 +1,6 @@
 """Check that one experiment run includes both per-input and both shared models.
 
-Run: .venv/bin/python -B -m unittest -v test_example_counterfactuals
+Run: .venv/bin/python -B -m unittest -v test_full_pipeline
 """
 
 from contextlib import ExitStack, redirect_stdout
@@ -26,7 +26,7 @@ NN2_ROOT = Path(os.environ.get("NN2_ROOT", Path.home() / "git" / "nn2")).expandu
 if str(NN2_ROOT / "lib") not in lib.__path__:
     lib.__path__.append(str(NN2_ROOT / "lib"))
 spec = importlib.util.spec_from_file_location(
-    "example_counterfactuals", ROOT / "examples" / "to_counterX" / "example_counterfactuals.py"
+    "full_pipeline", ROOT / "examples" / "to_counterX" / "full_pipeline.py"
 )
 example = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(example)
@@ -59,16 +59,16 @@ class ExampleSettingsTests(unittest.TestCase):
 
     def test_budgeted_settings_use_cli_then_key_then_independent_defaults(self):
         defaults = self.settings({"global_multiple_time_limit": 99, "global_time_limit": 77})
-        self.assertEqual(defaults["global_budgeted_k"], 3)
+        self.assertEqual(defaults["global_budgeted_k"], 2)
         self.assertIs(defaults["global_budgeted_exact"], False)
         self.assertEqual(defaults["global_budgeted_time_limit"], 10.0)
-        keyed = self.settings({"global_budgeted_k": 2, "global_budgeted_exact": True,
+        keyed = self.settings({"global_budgeted_k": 1, "global_budgeted_exact": True,
                                "global_budgeted_time_limit": 7})
-        self.assertEqual(keyed["global_budgeted_k"], 2)
+        self.assertEqual(keyed["global_budgeted_k"], 1)
         self.assertIs(keyed["global_budgeted_exact"], True)
         self.assertEqual(keyed["global_budgeted_time_limit"], 7.0)
         overridden = self.settings(
-            {"global_budgeted_k": 2, "global_budgeted_exact": True, "global_budgeted_time_limit": 7},
+            {"global_budgeted_k": 1, "global_budgeted_exact": True, "global_budgeted_time_limit": 7},
             global_budgeted_k=0, global_budgeted_exact=False, global_budgeted_time_limit=4)
         self.assertEqual(overridden["global_budgeted_k"], 0)
         self.assertIs(overridden["global_budgeted_exact"], False)
@@ -206,9 +206,9 @@ class CombinedExperimentTests(unittest.TestCase):
             stack.enter_context(patch.object(example, "use_cpoptimizer_beside_python"))
             individual = stack.enter_context(patch.object(example, "IndividualCounterfactuals",
                                                           side_effect=single_explainer))
-            single = stack.enter_context(patch.object(example, "Explainer", side_effect=single_explainer))
-            multiple = stack.enter_context(patch.object(example, "GlobalCounterfactuals", return_value=batch))
-            budget = stack.enter_context(patch.object(example, "BudgetedGlobalCounterfactuals",
+            single = stack.enter_context(patch.object(example, "GlobalCounterfactualsSingleInput", side_effect=single_explainer))
+            multiple = stack.enter_context(patch.object(example, "GlobalCounterfactualsMultipleInputs", return_value=batch))
+            budget = stack.enter_context(patch.object(example, "GlobalCounterfactualsBudgeted",
                                                       side_effect=budgeted_explainer))
             stack.enter_context(redirect_stdout(output))
             argv = ["--key", str(key), "--examples-per-class", "1",
@@ -247,7 +247,7 @@ class CombinedExperimentTests(unittest.TestCase):
         records, rows, predictions, batch, budgeted, budget_options = self.run_example()
         batch.solve.assert_called_once_with(time_limit=10.0, seed=17)
         budgeted.solve.assert_called_once_with(time_limit=10.0, seed=17)
-        self.assertEqual(budget_options, {"k": 3, "exact": False})
+        self.assertEqual(budget_options, {"k": 2, "exact": False})
         self.assertEqual(records[("P", "global_multiple_time_limit")], "10.0")
         self.assertEqual(records[("S", "NetworkWeights")], "6")
         self.assertEqual(records[("S", "IndividualExamples")], "2")
@@ -290,11 +290,11 @@ class CombinedExperimentTests(unittest.TestCase):
 
     def test_budgeted_results_preserve_predictions_and_map_flipped_dataset_rows(self):
         records, rows, predictions, _, _, _ = self.run_example()
-        self.assertEqual(records[("P", "global_budgeted_k")], "3")
+        self.assertEqual(records[("P", "global_budgeted_k")], "2")
         self.assertEqual(records[("P", "global_budgeted_exact")], "0")
         self.assertEqual(records[("P", "global_budgeted_time_limit")], "10.0")
         expected = {"Inputs": "2", "Status": "Optimal", "Optimal": "1",
-                    "WeightBudget": "3", "BudgetMode": "at_most", "FlippedInputs": "1",
+                    "WeightBudget": "2", "BudgetMode": "at_most", "FlippedInputs": "1",
                     "FlipRate": "0.5", "ChangedWeights": "1", "ObjectiveBound": "1"}
         for field, value in expected.items():
             self.assertEqual(records[("S", "GlobalBudgeted" + field)], value)
@@ -306,7 +306,7 @@ class CombinedExperimentTests(unittest.TestCase):
         self.assertEqual(record["flipped_count"], 1)
         self.assertEqual(record["flipped_indices"], [1])
         self.assertEqual(record["flipped_rows"], [rows[1]])
-        self.assertEqual(record["weight_budget"], 3)
+        self.assertEqual(record["weight_budget"], 2)
         self.assertFalse(record["exact_budget"])
         self.assertEqual(record["runtime_seconds"], 0.3)
         self.assertNotIn(("S", "GlobalBudgetedExamples"), records)
@@ -388,7 +388,7 @@ class BatchRunnerTests(unittest.TestCase):
                            text=True, timeout=10, env={**os.environ, "RUN_DETACHED": "1"})
             for name in ("first", "second"):
                 arguments = (folder / "out" / f"{name}.stats").read_text().splitlines()
-                self.assertEqual(arguments, ["-B", "example_counterfactuals.py", "--key",
+                self.assertEqual(arguments, ["-B", "full_pipeline.py", "--key",
                                               f"keys/{name}.key", *forwarded])
 
 

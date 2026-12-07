@@ -15,7 +15,7 @@ kinds of counterfactual explanations:
 The first two methods make one solver call per example, limited by the key's
 top-level "individual_time_limit" or "global_time_limit" (seconds; default 3 each).
 The shared solves use "global_multiple_time_limit" and "global_budgeted_time_limit",
-each defaulting to 10 seconds. "global_budgeted_k" defaults to 3, and
+each defaulting to 10 seconds. "global_budgeted_k" defaults to 2, and
 "global_budgeted_exact" defaults to false (at most k changes).
 The corresponding --individual-time-limit, --global-time-limit,
 --global-multiple-time-limit, --global-budgeted-time-limit, --global-budgeted-k,
@@ -63,18 +63,19 @@ import lib  # noqa: E402
 
 lib.__path__.append(str(PROJECT_ROOT / "lib"))
 
-from lib.counterfactual_explanation import Explainer, read_network  # noqa: E402
-from lib.budgeted_global_counterfactuals import BudgetedGlobalCounterfactuals  # noqa: E402
+from lib._counterfactuals_base import read_network  # noqa: E402
 from lib.experiment import _print_parameters, _unique_fields, read_dataset, run_experiment  # noqa: E402
-from lib.global_counterfactuals import GlobalCounterfactuals  # noqa: E402
 from lib.individual_counterfactuals import IndividualCounterfactuals  # noqa: E402
+from lib.global_counterfactuals_single_input import GlobalCounterfactualsSingleInput  # noqa: E402
+from lib.global_counterfactuals_multiple_inputs import GlobalCounterfactualsMultipleInputs  # noqa: E402
+from lib.global_counterfactuals_budgeted import GlobalCounterfactualsBudgeted  # noqa: E402
 from lib.output import ProtocolArgumentParser, comment, emit_record, format_value, run_cli  # noqa: E402
 
 # Per-input methods; each shared global model runs once over all rows below.
 METHODS = (
     ("individual", "features",
      lambda solution, x, domains: IndividualCounterfactuals(solution, x, domains)),
-    ("global", "weights", lambda solution, x, domains: Explainer(solution, x)),
+    ("global", "weights", lambda solution, x, domains: GlobalCounterfactualsSingleInput(solution, x)),
 )
 
 
@@ -90,7 +91,7 @@ def use_cpoptimizer_beside_python():
 # Each command-line option has the same name.
 EXAMPLE_SETTINGS = {"verbosity": 0, "individual_time_limit": 3.0, "global_time_limit": 3.0,
                     "global_multiple_time_limit": 10.0, "global_budgeted_time_limit": 10.0,
-                    "global_budgeted_k": 3, "global_budgeted_exact": False}
+                    "global_budgeted_k": 2, "global_budgeted_exact": False}
 
 
 @contextmanager
@@ -229,7 +230,7 @@ def main(argv=None):
                              "overrides global_budgeted_time_limit (default: 10 seconds)")
     parser.add_argument("--global-budgeted-k", type=int,
                         help="number of shared weight changes allowed by the budgeted model; "
-                             "overrides global_budgeted_k (default: 3)")
+                             "overrides global_budgeted_k (default: 2)")
     parser.add_argument("--global-budgeted-exact", action=BooleanOptionalAction, default=None,
                         help="require exactly k shared weight changes; --no-global-budgeted-exact "
                              "uses at most k; overrides global_budgeted_exact (default: false)")
@@ -336,7 +337,7 @@ def main(argv=None):
     # not per-example averages or separate optimization problems for each class.
     comment("Computing global_multiple counterfactual: fewest shared weight changes "
             "that flip every sampled prediction")
-    explainer = GlobalCounterfactuals(network, encoded[rows].tolist())
+    explainer = GlobalCounterfactualsMultipleInputs(network, encoded[rows].tolist())
     original_predictions = classifier.classes_[np.asarray(explainer.original_predictions, dtype=int)]
     if not np.array_equal(original_predictions, predicted):
         raise RuntimeError("The explained batch network disagrees with the trained classifier")
@@ -365,7 +366,7 @@ def main(argv=None):
     budget_mode = "exact" if settings["global_budgeted_exact"] else "at_most"
     comment("Computing global_budgeted counterfactual: most flipped sampled predictions "
             f"with {budget_mode} {settings['global_budgeted_k']} shared weight changes")
-    explainer = BudgetedGlobalCounterfactuals(
+    explainer = GlobalCounterfactualsBudgeted(
         network, encoded[rows].tolist(), k=settings["global_budgeted_k"],
         exact=settings["global_budgeted_exact"])
     original_predictions = classifier.classes_[np.asarray(explainer.original_predictions, dtype=int)]

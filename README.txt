@@ -131,26 +131,42 @@ experiment failed. Reports for the remaining readable files are still generated.
 Run the report checks with:
 python -m unittest -v test_log_reports
 
-Full counterfactual example pipeline
+Counterfactual library
 
-examples/to_counterX/example_counterfactuals.py trains once and evaluates four
+Each public module names the explanation type first, followed by its variant:
+
+Module                                          Class
+lib/individual_counterfactuals.py               IndividualCounterfactuals
+lib/global_counterfactuals_single_input.py      GlobalCounterfactualsSingleInput
+lib/global_counterfactuals_multiple_inputs.py   GlobalCounterfactualsMultipleInputs
+lib/global_counterfactuals_budgeted.py          GlobalCounterfactualsBudgeted
+
+Individual counterfactuals minimize changed input features for one prediction.
+The single-input global variant minimizes weight changes for one prediction;
+the multiple-input variant minimizes shared weight changes that flip every
+supplied prediction; the budgeted variant maximizes flips under a fixed weight
+budget. Shared implementation helpers live in lib/_counterfactuals_base.py.
+
+Full counterfactual pipeline
+
+examples/to_counterX/full_pipeline.py trains once and evaluates four
 methods on the same balanced sample: individual feature changes, single-input
 weight changes, shared weight changes that flip every input, and shared weight
 changes that maximize flips under a budget.
 
 Run one dataset from the project root:
-.venv/bin/python -B examples/to_counterX/example_counterfactuals.py --key examples/to_counterX/keys/anneal.key --global-budgeted-k 3
+.venv/bin/python -B examples/to_counterX/full_pipeline.py --key examples/to_counterX/keys/anneal.key --global-budgeted-k 1
 
-The bundled keys set global_budgeted_k to 3, global_budgeted_exact to false,
+The bundled keys set global_budgeted_k to 1, global_budgeted_exact to false,
 and global_budgeted_time_limit to 20 seconds. These are top-level example
 settings; they do not change nn2 training parameters. Override them with
 --global-budgeted-k, --[no-]global-budgeted-exact, and
 --global-budgeted-time-limit. With no setting in a key, the budgeted defaults
-are k=3, at most k changes, and 10 solver seconds. A budget larger than the
+are k=2, at most k changes, and 10 solver seconds. A budget larger than the
 trained network's weight count is rejected before counterfactual evaluation.
 
 Launch all datasets in the background, forwarding the same overrides to each:
-./examples/to_counterX/run.sh --global-budgeted-k 3 --global-budgeted-time-limit 20
+./examples/to_counterX/run.sh --global-budgeted-k 1 --global-budgeted-time-limit 20
 
 Progress goes to examples/to_counterX/run.log and each dataset's records go to
 examples/to_counterX/out/<dataset>.stats. GlobalBudgetedCounterfactual records
@@ -169,16 +185,16 @@ bound, status, and timing. Older logs without budgeted results show missing
 values; rerun the experiments to obtain measurements for the new method.
 
 Tests:
-.venv/bin/python -B -m unittest -v test_example_counterfactuals test_example_counterfactual_plots
+.venv/bin/python -B -m unittest -v test_full_pipeline test_full_pipeline_plots
 
 Budgeted global counterfactuals (Paper/paper.tex, Section 3)
 
-from lib.budgeted_global_counterfactuals import BudgetedGlobalCounterfactuals
+from lib.global_counterfactuals_budgeted import GlobalCounterfactualsBudgeted
 
 # One modified network is shared by all these fixed input rows.
 network = {"W": [[[1], [1], [1]]], "b": [[0]], "low_activation": -1}
 X = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]]
-explainer = BudgetedGlobalCounterfactuals(network, X, k=3)
+explainer = GlobalCounterfactualsBudgeted(network, X, k=3)
 result = explainer.solve(time_limit=300)
 print(result["status"], result["flipped_count"])
 print(result["flipped_indices"])
@@ -207,7 +223,7 @@ Results also include weight_budget, exact_budget, timing, solver statistics,
 and search/stop status, as with the other explainers.
 
 Tests:
-python -m unittest -v test_budgeted_global_counterfactuals
+python -m unittest -v test_global_counterfactuals_budgeted
 
 Individual counterfactuals (Paper/paper.tex, Section 4)
 
@@ -239,7 +255,8 @@ no flip exists within the supplied domains. An interrupted search with no
 solution is not an infeasibility proof. Counterfactual fields are None when
 no solution is available.
 
-Weight counterfactuals are available through lib.counterfactual_explanation.Explainer.
+Single-input weight counterfactuals are available through
+lib.global_counterfactuals_single_input.GlobalCounterfactualsSingleInput.
 
 Tests:
-python -m unittest -v test_counterfactual_explanation test_individual_counterfactuals
+python -m unittest -v test_individual_counterfactuals test_global_counterfactuals_single_input test_global_counterfactuals_multiple_inputs test_global_counterfactuals_budgeted

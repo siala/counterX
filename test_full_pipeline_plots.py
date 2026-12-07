@@ -1,6 +1,6 @@
 """Check four-method reports, including max-flip bounds and legacy log handling.
 
-Run: .venv/bin/python -B -m unittest -v test_example_counterfactual_plots
+Run: .venv/bin/python -B -m unittest -v test_full_pipeline_plots
 """
 
 import importlib.util
@@ -16,13 +16,36 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location(
-    "example_counterfactual_plots", ROOT / "examples" / "to_counterX" / "plot.py"
+    "full_pipeline_plots", ROOT / "examples" / "to_counterX" / "plot.py"
 )
 plots = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(plots)
 
 
 class CounterfactualPlotTests(unittest.TestCase):
+    def test_running_logs_show_budget_settings_without_inventing_results(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name, exact in (("at_most", "0"), ("exact", "1")):
+                (folder / f"{name}.stats").write_text(
+                    f"S NetworkWeights 12\nP global_budgeted_k 3\nP global_budgeted_exact {exact}\n")
+            pages = self.capture_report(folder)
+        cells = pages[3]["cells"]
+        for r, mode in ((1, "at most"), (2, "exactly")):
+            self.assertEqual([cells[(r, column)] for column in range(11)],
+                             ["12", "3", mode] + ["-"] * 8)
+
+    def test_result_budget_metadata_takes_precedence_over_parameter_fallbacks(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "result.stats"
+            path.write_text("S GlobalBudgetedWeightBudget 2\nS GlobalBudgetedBudgetMode exact\n"
+                            "P global_budgeted_k 3\nP global_budgeted_exact 0\n")
+            stats = plots.read_stats(path)
+            self.assertEqual(stats["GlobalBudgetedWeightBudget"], "2")
+            self.assertEqual(stats["GlobalBudgetedBudgetMode"], "exact")
+            path.write_text("P global_budgeted_k 3\nP global_budgeted_exact invalid\n")
+            self.assertNotIn("GlobalBudgetedBudgetMode", plots.read_stats(path))
+
     def test_budgeted_fields_preserve_maximization_units_and_zero_values(self):
         stats = {
             "NetworkWeights": "12", "GlobalBudgetedInputs": "40",
@@ -111,8 +134,8 @@ class CounterfactualPlotTests(unittest.TestCase):
         self.assertEqual([page["title"] for page in pages], [
             "Individual counterfactual explanations",
             "Global counterfactual explanations (single input)",
-            "Global multi-input counterfactual explanations",
-            "Budgeted global counterfactual explanations",
+            "Global multi-input counterfactual explanations (40 inputs)",
+            "Budgeted global counterfactual explanations (40 inputs)",
         ])
         cells = pages[3]["cells"]
         headers = [cells[(0, column)] for column in range(11)]
@@ -126,6 +149,66 @@ class CounterfactualPlotTests(unittest.TestCase):
         self.assertIn("Lower\nbound", pages[2]["cells"].values())
         self.assertTrue(any("maximal only when status is Optimal" in text for text in pages[3]["notes"]))
         self.assertTrue(any("Weight changes are not minimized" in text for text in pages[3]["notes"]))
+
+    def test_titles_give_input_counts_and_rows_give_dataset_sizes(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "small.stats").write_text(
+                "C Number of training examples: 70\nC Number of test examples: 30\n"
+                "C Number of features: 12\nS NetworkWeights 8\nS IndividualExamples 40\n"
+                "S GlobalMultipleInputs 40\n")
+            (folder / "large.stats").write_text(
+                "C Number of training examples: 700\nC Number of features: 50\n"
+                "S NetworkWeights 8\nS IndividualExamples 20\n")
+            pages = self.capture_report(folder)
+        self.assertEqual([page["title"] for page in pages], [
+            "Individual counterfactual explanations (20–40 inputs)",
+            "Global counterfactual explanations (single input)",
+            "Global multi-input counterfactual explanations (40 inputs)",
+            "Budgeted global counterfactual explanations",
+        ])
+        for page in pages:
+            self.assertEqual(page["cells"][(1, -1)], "large")
+            self.assertEqual(page["cells"][(2, -1)], "small (100 × 12)")
+
+    def test_individual_page_splits_solved_into_optimal_and_feasible(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "mixed.stats").write_text(
+                "S NetworkWeights 8\nS IndividualExamples 40\nS IndividualSolved 30\n"
+                "S IndividualOptimal 25\nS IndividualInfeasible 6\nS IndividualUnknown 4\n"
+                "S GlobalExamples 40\nS GlobalSolved 40\nS GlobalOptimal 40\n")
+            (folder / "legacy.stats").write_text("S NetworkWeights 8\nS IndividualExamples 40\n")
+            pages = self.capture_report(folder)
+        cells = pages[0]["cells"]
+        columns = sorted(c for r, c in cells if r == 0)
+        status = {cells[(0, c)]: c for c in columns}
+        feasible = status["Feasible\n(not proved\noptimal)"]
+        self.assertEqual([cells[(2, c)] for c in range(feasible - 1, feasible + 3)],
+                         ["25", "5", "6", "4"])
+        for page in pages[:2]:
+            self.assertNotIn("Examples", page["cells"].values())
+        self.assertEqual(cells[(1, feasible)], "-")
+        self.assertNotIn("Feasible\n(not proved\noptimal)", pages[1]["cells"].values())
+
+    def test_titles_split_inputs_by_true_class(self):
+        record = '{"rows":[4,7,9,2,5],"classes":[0,0,0,1,1]}'
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "first.stats").write_text(
+                "S IndividualClass0Examples 20\nS IndividualClass1Examples 20\n"
+                "S IndividualExamples 40\nS GlobalClass0Examples 3\nS GlobalClass1Examples 2\n"
+                f"S GlobalMultipleCounterfactual {record}\nS GlobalMultipleInputs 5\n"
+                "S GlobalBudgetedCounterfactual NA\nS GlobalBudgetedInputs 5\n")
+            (folder / "second.stats").write_text(
+                "S IndividualClass0Examples 30\nS IndividualClass1Examples 20\n")
+            pages = self.capture_report(folder)
+        self.assertEqual([page["title"] for page in pages], [
+            "Individual counterfactual explanations (20–30 class 0 + 20 class 1 inputs)",
+            "Global counterfactual explanations (single input) (3 class 0 + 2 class 1 inputs)",
+            "Global multi-input counterfactual explanations (3 class 0 + 2 class 1 inputs)",
+            "Budgeted global counterfactual explanations (5 inputs)",
+        ])
 
     def test_empty_folder_still_has_four_pages(self):
         with TemporaryDirectory() as directory:

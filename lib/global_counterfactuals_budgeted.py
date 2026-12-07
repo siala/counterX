@@ -1,9 +1,9 @@
 """Maximize simultaneous prediction flips under a shared weight-change budget.
 
 Usage:
-    from lib.budgeted_global_counterfactuals import BudgetedGlobalCounterfactuals
+    from lib.global_counterfactuals_budgeted import GlobalCounterfactualsBudgeted
 
-    explainer = BudgetedGlobalCounterfactuals(solution, X, k=3)
+    explainer = GlobalCounterfactualsBudgeted(solution, X, k=3)
     result = explainer.solve(time_limit=300)
     modified_network = result["network"]
     flipped_rows = result["flipped_indices"]
@@ -15,10 +15,10 @@ ternary weights. The objective counts flipped predictions, not changed weights.
 
 from numbers import Integral
 
-from .global_counterfactuals import _GlobalCounterfactualBase
+from ._counterfactuals_base import _GlobalCounterfactualBase
 
 
-class BudgetedGlobalCounterfactuals(_GlobalCounterfactualBase):
+class GlobalCounterfactualsBudgeted(_GlobalCounterfactualBase):
     """Flip as many fixed input rows as possible by changing at most k weights.
 
     solution is a .sol path, nn2 JSON data, or a trained nn2 network object.
@@ -45,7 +45,7 @@ class BudgetedGlobalCounterfactuals(_GlobalCounterfactualBase):
         self.k = int(k)
         self.exact = exact
 
-        self._build_weight_constraints(self.X, name="budgeted_global_counterfactuals")
+        self._build_weight_constraints(self.X, name="global_counterfactuals_budgeted")
         self.model.add(self.change_count == self.k if exact else self.change_count <= self.k)
         self.flipped = []
         for sample, (activations, prediction) in enumerate(
@@ -64,7 +64,7 @@ class BudgetedGlobalCounterfactuals(_GlobalCounterfactualBase):
 
         flipped_count is the objective; flipped_indices contains zero-based row
         indices in input order. changed_count and changes describe the actual
-        weight modifications, with the same format as GlobalCounterfactuals.
+        weight modifications, with the same format as GlobalCounterfactualsMultipleInputs.
         weight_budget and exact_budget record the requested budget semantics.
         All returned weight changes, predictions, and the objective are checked
         independently using Python integer arithmetic. Supplied data stays intact.
@@ -75,7 +75,8 @@ class BudgetedGlobalCounterfactuals(_GlobalCounterfactualBase):
         network, changes, changed_count, counterfactual_predictions, flipped_count,
         and flipped_indices are None; an interrupted search is not an
         infeasibility proof. A zero-flip incumbent returns a network and an empty
-        flipped_indices list. Timing and other statistics follow Explainer.solve.
+        flipped_indices list. Timing and other statistics follow
+        GlobalCounterfactualsSingleInput.solve.
         """
         solution, result = self._solve(time_limit, seed=seed, execfile=execfile)
         result.update(original_predictions=list(self.original_predictions),

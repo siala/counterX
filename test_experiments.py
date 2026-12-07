@@ -217,7 +217,7 @@ class TrainingImportTests(unittest.TestCase):
             project_root, nn2_root = map(Path, sys.argv[1:3])
             sys.path.insert(0, str(project_root))
             if sys.argv[3] == "local_first":
-                import lib.counterfactual_explanation
+                import lib.global_counterfactuals_single_input
                 import lib.individual_counterfactuals
             elif sys.argv[3] == "external_first":
                 sys.path.insert(0, str(nn2_root))
@@ -227,11 +227,12 @@ class TrainingImportTests(unittest.TestCase):
             solve_instance = load_training_api(nn2_root)
             assert solve_instance("train", "test") == "fake nn2"
 
-            import lib.counterfactual_explanation as weight_module
+            import lib._counterfactuals_base as base_module
+            import lib.global_counterfactuals_single_input as weight_module
             import lib.individual_counterfactuals as input_module
-            assert Path(weight_module.__file__).resolve() == project_root / "lib" / "counterfactual_explanation.py"
+            assert Path(weight_module.__file__).resolve() == project_root / "lib" / "global_counterfactuals_single_input.py"
             assert Path(input_module.__file__).resolve() == project_root / "lib" / "individual_counterfactuals.py"
-            assert issubclass(input_module.IndividualCounterfactuals, weight_module._CounterfactualBase)
+            assert issubclass(input_module.IndividualCounterfactuals, base_module._CounterfactualBase)
         """)
         with TemporaryDirectory() as directory:
             nn2_root = Path(directory) / "nn2"
@@ -338,7 +339,7 @@ class ExperimentFlowTests(unittest.TestCase):
 
         with patch.object(runner, "DATA_DIR", self.data_dir), \
                 patch.object(runner, "load_training_api", return_value=train), \
-                patch("lib.counterfactual_explanation.Explainer", side_effect=factory("model")), \
+                patch("lib.global_counterfactuals_single_input.GlobalCounterfactualsSingleInput", side_effect=factory("model")), \
                 patch("lib.individual_counterfactuals.IndividualCounterfactuals", side_effect=factory("individual")), \
                 redirect_stdout(StringIO()) as output:
             status = runner.run_experiment(self.args)

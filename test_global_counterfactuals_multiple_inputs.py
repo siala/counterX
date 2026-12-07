@@ -1,6 +1,6 @@
 """Exact checks for one weight counterfactual shared by several fixed inputs.
 
-Run: PATH="$PWD/.venv/bin:$PATH" .venv/bin/python -m unittest -v test_global_counterfactuals
+Run: PATH="$PWD/.venv/bin:$PATH" .venv/bin/python -m unittest -v test_global_counterfactuals_multiple_inputs
 """
 
 from copy import deepcopy
@@ -14,8 +14,8 @@ from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 
-from lib.counterfactual_explanation import Explainer
-from lib.global_counterfactuals import GlobalCounterfactuals
+from lib.global_counterfactuals_single_input import GlobalCounterfactualsSingleInput
+from lib.global_counterfactuals_multiple_inputs import GlobalCounterfactualsMultipleInputs
 
 
 def reference_predictions(network, inputs, flat_weights=None):
@@ -77,7 +77,7 @@ class GlobalCounterfactualTests(unittest.TestCase):
     def test_paper_example_counts_one_shared_change_and_keeps_input_order(self):
         network = {"W": [[[1]]], "b": [[0]], "low_activation": -1}
         inputs = [[-1], [1], [-1]]
-        explainer = GlobalCounterfactuals(network, inputs)
+        explainer = GlobalCounterfactualsMultipleInputs(network, inputs)
         self.assertEqual(explainer.predict(), [0, 1, 0])
         result = explainer.solve(time_limit=10)
         self.assertEqual(result["status"], "Optimal")
@@ -111,7 +111,7 @@ class GlobalCounterfactualTests(unittest.TestCase):
         for network, inputs in cases:
             with self.subTest(network=network, inputs=inputs):
                 before_network, before_inputs = deepcopy(network), deepcopy(inputs)
-                explainer = GlobalCounterfactuals(network, inputs)
+                explainer = GlobalCounterfactualsMultipleInputs(network, inputs)
                 self.assertEqual(explainer.predict(), reference_predictions(network, inputs))
                 result = explainer.solve(time_limit=10)
                 expected = exhaustive_minimum(network, inputs)
@@ -135,7 +135,7 @@ class GlobalCounterfactualTests(unittest.TestCase):
         for row in inputs:
             self.assertEqual(exhaustive_minimum(network, [row]), 1)
         self.assertIsNone(exhaustive_minimum(network, inputs))
-        result = GlobalCounterfactuals(network, inputs).solve(time_limit=10)
+        result = GlobalCounterfactualsMultipleInputs(network, inputs).solve(time_limit=10)
         self.assertEqual(result["status"], "Infeasible")
         self.assertFalse(result["optimal"])
         self.assertEqual(result["original_predictions"], [1, 1])
@@ -146,8 +146,8 @@ class GlobalCounterfactualTests(unittest.TestCase):
         network = {"W": [[[1], [1], [1]]], "b": [[0]], "low_activation": -1}
         for row in ([1, 1, 1], [0, 0, 0]):
             with self.subTest(row=row):
-                single = Explainer(network, row).solve(time_limit=10)
-                batch = GlobalCounterfactuals(network, [row]).solve(time_limit=10)
+                single = GlobalCounterfactualsSingleInput(network, row).solve(time_limit=10)
+                batch = GlobalCounterfactualsMultipleInputs(network, [row]).solve(time_limit=10)
                 for field in ("status", "optimal", "changed_count", "objective_bound"):
                     self.assertEqual(batch[field], single[field])
                 self.assertEqual(batch["original_predictions"], [single["original_prediction"]])
@@ -166,7 +166,7 @@ class GlobalCounterfactualTests(unittest.TestCase):
             path.write_text(saved)
             for solution in (path, network, trained):
                 with self.subTest(solution=type(solution)):
-                    result = GlobalCounterfactuals(solution, [[1], [-1]]).solve(time_limit=10)
+                    result = GlobalCounterfactualsMultipleInputs(solution, [[1], [-1]]).solve(time_limit=10)
                     self.assert_valid_flip(network, [[1], [-1]], result)
             self.assertEqual(path.read_text(), saved)
         self.assertEqual(trained.W, [[[1]]])
@@ -175,7 +175,7 @@ class GlobalCounterfactualTests(unittest.TestCase):
     def test_numpy_inputs_are_copied(self):
         network = {"W": [[[1]]], "b": [[0]], "low_activation": -1}
         inputs = np.array([[-1], [1]], dtype=np.int64)
-        explainer = GlobalCounterfactuals(network, inputs)
+        explainer = GlobalCounterfactualsMultipleInputs(network, inputs)
         inputs[:] = 0
         self.assertEqual(explainer.predict(), [0, 1])
         result = explainer.solve(time_limit=10)
@@ -187,18 +187,18 @@ class GlobalCounterfactualTests(unittest.TestCase):
                  [[1, 2], [1, 0.5]], [[1, 2], [True, 1]], [[[1], [2]]], "12")
         for inputs in cases:
             with self.subTest(inputs=inputs), self.assertRaises(ValueError):
-                GlobalCounterfactuals(network, inputs)
+                GlobalCounterfactualsMultipleInputs(network, inputs)
 
     def test_every_rows_score_bounds_are_validated(self):
         network = {"W": [[[1], [1]]], "b": [[0]]}
         for row in ([1 << 60, 0], [-(1 << 60), 0], [1 << 52, 1 << 52]):
             with self.subTest(row=row), self.assertRaises(ValueError):
-                GlobalCounterfactuals(network, [[0, 0], row])
+                GlobalCounterfactualsMultipleInputs(network, [[0, 0], row])
         with self.assertRaises(ValueError):
-            GlobalCounterfactuals({"W": [[[1]], [[1]]], "b": [[0], [1 << 53]]}, [[0]])
+            GlobalCounterfactualsMultipleInputs({"W": [[[1]], [[1]]], "b": [[0], [1 << 53]]}, [[0]])
 
     def test_invalid_solver_parameters(self):
-        explainer = GlobalCounterfactuals({"W": [[[1]]], "b": [[0]]}, [[1]])
+        explainer = GlobalCounterfactualsMultipleInputs({"W": [[[1]]], "b": [[0]]}, [[1]])
         for time_limit in (0, -1, float("nan"), float("inf"), True):
             with self.subTest(time_limit=time_limit), self.assertRaises(ValueError):
                 explainer.solve(time_limit=time_limit)
@@ -219,7 +219,7 @@ class GlobalCounterfactualTests(unittest.TestCase):
         return solution
 
     def test_interrupted_search_without_solution_is_not_infeasibility(self):
-        explainer = GlobalCounterfactuals({"W": [[[1]]], "b": [[0]]}, [[-1], [1]])
+        explainer = GlobalCounterfactualsMultipleInputs({"W": [[[1]]], "b": [[0]]}, [[-1], [1]])
         solution = self.mock_solution()
         with patch.object(explainer.model, "solve", return_value=solution):
             result = explainer.solve(time_limit=10)
@@ -234,7 +234,7 @@ class GlobalCounterfactualTests(unittest.TestCase):
     def test_feasible_incumbent_is_returned_without_claiming_optimality(self):
         network = {"W": [[[1], [1], [1]]], "b": [[0]], "low_activation": -1}
         inputs = [[1, 1, 1], [2, 2, 2]]
-        explainer = GlobalCounterfactuals(network, inputs)
+        explainer = GlobalCounterfactualsMultipleInputs(network, inputs)
         solution = self.mock_solution(feasible=True)
         solution.__getitem__.return_value = -1
         solution.get_objective_values.return_value = (3,)
@@ -248,7 +248,7 @@ class GlobalCounterfactualTests(unittest.TestCase):
         self.assert_valid_flip(network, inputs, result)
 
     def test_returned_network_must_flip_every_input(self):
-        explainer = GlobalCounterfactuals({"W": [[[1]]], "b": [[0]]}, [[1], [0]])
+        explainer = GlobalCounterfactualsMultipleInputs({"W": [[[1]]], "b": [[0]]}, [[1], [0]])
         solution = self.mock_solution(feasible=True)
         solution.__getitem__.return_value = -1
         solution.get_objective_values.return_value = (1,)

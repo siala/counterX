@@ -1,6 +1,6 @@
 """Small exact oracles for the weight-counterfactual CP model.
 
-Run: .venv/bin/python -m unittest -v test_counterfactual_explanation
+Run: .venv/bin/python -m unittest -v test_global_counterfactuals_single_input
 """
 
 from copy import deepcopy
@@ -12,11 +12,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from lib.counterfactual_explanation import Explainer, read_network
+from lib._counterfactuals_base import read_network
+from lib.global_counterfactuals_single_input import GlobalCounterfactualsSingleInput
 
 
 def reference_prediction(network, x, flat_weights=None):
-    """Scalar mathematical evaluation, independent of Explainer.predict()."""
+    """Scalar mathematical evaluation, independent of GlobalCounterfactualsSingleInput.predict()."""
     weights = iter(flat_weights) if flat_weights is not None else iter(
         value for matrix in network["W"] for row in matrix for value in row
     )
@@ -46,7 +47,7 @@ def toy_examole():
     with TemporaryDirectory() as directory:
         path = Path(directory) / "toy.sol"
         path.write_text(json.dumps(network))
-        result = Explainer(path, [1]).solve(time_limit=300)
+        result = GlobalCounterfactualsSingleInput(path, [1]).solve(time_limit=300)
     assert result["optimal"] and result["changed_count"] == 1
     assert result["network"]["W"] == [[[-1]]]
     return result
@@ -60,7 +61,7 @@ class CounterfactualTests(unittest.TestCase):
 
     def explainer(self, network, x):
         self.path.write_text(json.dumps(network))
-        return Explainer(self.path, x)
+        return GlobalCounterfactualsSingleInput(self.path, x)
 
     def test_tiny_networks_match_exhaustive_minimum(self):
         cases = [
@@ -99,7 +100,7 @@ class CounterfactualTests(unittest.TestCase):
         result = explainer.solve(time_limit=300)
         self.assertEqual(result["changed_count"], 1)
         self.assertEqual(result["counterfactual_prediction"], 1)
-        self.assertEqual(Explainer(self.path, [1]).original_prediction, 1)
+        self.assertEqual(GlobalCounterfactualsSingleInput(self.path, [1]).original_prediction, 1)
 
     def test_minimum_two_changes(self):
         network = {"W": [[[1], [1], [1]]], "b": [[0]], "low_activation": -1}
@@ -154,7 +155,7 @@ class CounterfactualTests(unittest.TestCase):
         before = solution_path.read_bytes()
         with dataset_path.open() as source:
             x = [int(value) for value in next(source).split()][1:]
-        explainer = Explainer(solution_path, x)
+        explainer = GlobalCounterfactualsSingleInput(solution_path, x)
         original = deepcopy(explainer.original)
         self.assertEqual(explainer.original_prediction, 1)
         result = explainer.solve(time_limit=300)
@@ -183,15 +184,15 @@ class CounterfactualTests(unittest.TestCase):
                 network.to_json(self.path)
                 saved = json.loads(self.path.read_text())
                 self.assertEqual(read_network(network), saved)
-                expected = Explainer(self.path, x).solve(time_limit=300)
+                expected = GlobalCounterfactualsSingleInput(self.path, x).solve(time_limit=300)
                 for solution in (network, saved):
-                    result = Explainer(solution, x).solve(time_limit=300)
+                    result = GlobalCounterfactualsSingleInput(solution, x).solve(time_limit=300)
                     for field in ("status", "changed_count", "changes", "counterfactual_prediction",
                                   "network"):
                         self.assertEqual(result[field], expected[field], field)
                 self.assertEqual(json.loads(self.path.read_text()), saved)
         with self.assertRaises(TypeError):
-            Explainer(42, [1])
+            GlobalCounterfactualsSingleInput(42, [1])
 
     def test_toy_examole(self):
         result = toy_examole()

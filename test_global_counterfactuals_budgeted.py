@@ -1,6 +1,6 @@
 """Check the maximum number of shared-network flips under a weight budget.
 
-Run: PATH="$PWD/.venv/bin:$PATH" .venv/bin/python -m unittest -v test_budgeted_global_counterfactuals
+Run: PATH="$PWD/.venv/bin:$PATH" .venv/bin/python -m unittest -v test_global_counterfactuals_budgeted
 """
 
 from copy import deepcopy
@@ -14,8 +14,8 @@ from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 
-from lib.budgeted_global_counterfactuals import BudgetedGlobalCounterfactuals
-from test_global_counterfactuals import reference_predictions
+from lib.global_counterfactuals_budgeted import GlobalCounterfactualsBudgeted
+from test_global_counterfactuals_multiple_inputs import reference_predictions
 
 
 def exhaustive_maximum(network, inputs, k, *, exact=False):
@@ -69,7 +69,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
         inputs = [[1, 0], [0, 1], [1, 1]]
         for k, expected in ((1, 1), (2, 3)):
             with self.subTest(k=k):
-                explainer = BudgetedGlobalCounterfactuals(network, inputs, k)
+                explainer = GlobalCounterfactualsBudgeted(network, inputs, k)
                 result = explainer.solve(time_limit=10)
                 self.assertEqual(result["status"], "Optimal")
                 self.assertTrue(result["optimal"])
@@ -84,7 +84,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
         inputs = [[-1], [0], [1]]
         for exact in (False, True):
             with self.subTest(exact=exact):
-                result = BudgetedGlobalCounterfactuals(network, inputs, 0, exact=exact).solve(10)
+                result = GlobalCounterfactualsBudgeted(network, inputs, 0, exact=exact).solve(10)
                 self.assertEqual(result["status"], "Optimal")
                 self.assertEqual(result["network"], network)
                 self.assertEqual(result["changed_count"], 0)
@@ -95,7 +95,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
     def test_counts_duplicate_rows_separately_and_can_leave_unflippable_rows(self):
         network = {"W": [[[1]]], "b": [[0]], "low_activation": -1}
         inputs = [[-1], [0], [1], [-1]]
-        result = BudgetedGlobalCounterfactuals(network, inputs, 1).solve(10)
+        result = GlobalCounterfactualsBudgeted(network, inputs, 1).solve(10)
         self.assertEqual(result["status"], "Optimal")
         self.assertEqual(result["changed_count"], 1)
         self.assertEqual(result["flipped_count"], 3)
@@ -106,7 +106,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
         network = {"W": [[[1]]], "b": [[0]], "low_activation": -1}
         for exact in (False, True):
             with self.subTest(exact=exact):
-                result = BudgetedGlobalCounterfactuals(network, [[0]], 1, exact=exact).solve(10)
+                result = GlobalCounterfactualsBudgeted(network, [[0]], 1, exact=exact).solve(10)
                 self.assertEqual(result["status"], "Optimal")
                 self.assertEqual(result["flipped_count"], 0)
                 self.assertEqual(result["objective_bound"], 0)
@@ -117,7 +117,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
         inputs = [[1, 2], [1, -2], [-1, 2], [-1, -2]]
         for exact, expected in ((False, 4), (True, 2)):
             with self.subTest(exact=exact):
-                result = BudgetedGlobalCounterfactuals(network, inputs, 2, exact=exact).solve(10)
+                result = GlobalCounterfactualsBudgeted(network, inputs, 2, exact=exact).solve(10)
                 self.assertEqual(result["status"], "Optimal")
                 self.assertEqual(result["flipped_count"], expected)
                 self.assertEqual(result["objective_bound"], expected)
@@ -141,7 +141,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
             for k, exact in product(sorted({0, 1, total_weights}), (False, True)):
                 with self.subTest(network=network, k=k, exact=exact):
                     before_network, before_inputs = deepcopy(network), deepcopy(inputs)
-                    explainer = BudgetedGlobalCounterfactuals(network, inputs, k, exact=exact)
+                    explainer = GlobalCounterfactualsBudgeted(network, inputs, k, exact=exact)
                     self.assertEqual(explainer.predict(), reference_predictions(network, inputs))
                     result = explainer.solve(time_limit=10)
                     expected = exhaustive_maximum(network, inputs, k, exact=exact)
@@ -165,7 +165,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
             path.write_text(saved)
             for solution in (path, network, trained):
                 with self.subTest(solution=type(solution)):
-                    result = BudgetedGlobalCounterfactuals(solution, [[1], [-1]], 1).solve(10)
+                    result = GlobalCounterfactualsBudgeted(solution, [[1], [-1]], 1).solve(10)
                     self.assertEqual(result["flipped_count"], 2)
                     self.assert_valid_result(network, [[1], [-1]], result, 1)
             self.assertEqual(path.read_text(), saved)
@@ -174,7 +174,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
     def test_numpy_rows_and_budget_are_copied(self):
         network = {"W": [[[1]]], "b": [[0]], "low_activation": -1}
         inputs = np.array([[-1], [0], [1]], dtype=np.int64)
-        explainer = BudgetedGlobalCounterfactuals(network, inputs, np.int64(1))
+        explainer = GlobalCounterfactualsBudgeted(network, inputs, np.int64(1))
         inputs[:] = 0
         self.assertEqual(explainer.predict(), [0, 1, 1])
         result = explainer.solve(time_limit=10)
@@ -185,10 +185,10 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
         network = {"W": [[[1]]], "b": [[0]]}
         for k in (-1, 2, True, False, 0.5, 1.0, "1", None, float("nan"), float("inf")):
             with self.subTest(k=k), self.assertRaises(ValueError):
-                BudgetedGlobalCounterfactuals(network, [[1]], k)
+                GlobalCounterfactualsBudgeted(network, [[1]], k)
         for exact in (0, 1, "yes", None):
             with self.subTest(exact=exact), self.assertRaises(ValueError):
-                BudgetedGlobalCounterfactuals(network, [[1]], 1, exact=exact)
+                GlobalCounterfactualsBudgeted(network, [[1]], 1, exact=exact)
 
     def test_invalid_batch_and_score_bounds(self):
         network = {"W": [[[1], [1]]], "b": [[0]]}
@@ -196,7 +196,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
                  [[1, 2], [True, 1]], "12", [[0, 0], [1 << 60, 0]])
         for inputs in cases:
             with self.subTest(inputs=inputs), self.assertRaises(ValueError):
-                BudgetedGlobalCounterfactuals(network, inputs, 1)
+                GlobalCounterfactualsBudgeted(network, inputs, 1)
 
     def mock_solution(self, *, feasible=False, objective=0, bound=None):
         solution = MagicMock() if feasible else Mock()
@@ -212,7 +212,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
         return solution
 
     def test_interrupted_search_without_solution_is_not_infeasibility(self):
-        explainer = BudgetedGlobalCounterfactuals({"W": [[[1]]], "b": [[0]]}, [[-1], [1]], 1)
+        explainer = GlobalCounterfactualsBudgeted({"W": [[[1]]], "b": [[0]]}, [[-1], [1]], 1)
         solution = self.mock_solution(bound=2)
         with patch.object(explainer.model, "solve", return_value=solution):
             result = explainer.solve(time_limit=10)
@@ -228,7 +228,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
     def test_feasible_incumbent_reports_flip_objective_and_upper_bound(self):
         network = {"W": [[[1], [1]]], "b": [[0]], "low_activation": -1}
         inputs = [[1, 0], [0, 1], [1, 1]]
-        explainer = BudgetedGlobalCounterfactuals(network, inputs, 2)
+        explainer = GlobalCounterfactualsBudgeted(network, inputs, 2)
         solution = self.mock_solution(feasible=True, objective=1, bound=3)
         solution.__getitem__.side_effect = lambda variable: -1 if variable.get_name() == "w_0_0_0" else 1
         with patch.object(explainer.model, "solve", return_value=solution):
@@ -244,7 +244,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
         network = {"W": [[[1]]], "b": [[0]], "low_activation": -1}
         for k, exact, returned_weight, claimed_flips in ((0, False, -1, 1), (1, True, 1, 0)):
             with self.subTest(k=k, exact=exact):
-                explainer = BudgetedGlobalCounterfactuals(network, [[1]], k, exact=exact)
+                explainer = GlobalCounterfactualsBudgeted(network, [[1]], k, exact=exact)
                 solution = self.mock_solution(feasible=True, objective=claimed_flips)
                 solution.__getitem__.return_value = returned_weight
                 with patch.object(explainer.model, "solve", return_value=solution):
@@ -252,7 +252,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
                         explainer.solve(time_limit=10)
 
     def test_rejects_wrong_solver_flip_objective(self):
-        explainer = BudgetedGlobalCounterfactuals(
+        explainer = GlobalCounterfactualsBudgeted(
             {"W": [[[1]]], "b": [[0]], "low_activation": -1}, [[1], [-1]], 1)
         solution = self.mock_solution(feasible=True, objective=1)
         solution.__getitem__.return_value = -1

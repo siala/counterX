@@ -20,14 +20,14 @@ from numbers import Integral
 from docplex.cp.expression import INT_MAX, INT_MIN
 from docplex.cp.model import CpoModel
 
-from .counterfactual_explanation import _CounterfactualBase
+from ._counterfactuals_base import _CounterfactualBase
 
 
 class IndividualCounterfactuals(_CounterfactualBase):
     """Minimize feature Hamming distance from X under a fixed binary network.
 
     solution is a .sol path, nn2 JSON data or a trained nn2 network, as for
-    Explainer. X is an integer feature vector without its class label.
+    GlobalCounterfactualsSingleInput. X is an integer feature vector without its class label.
     feature_domains supplies one finite
     collection of allowed integers per coordinate, each containing X[i]. A
     tuple such as (0, 2) allows exactly those two values; use range(0, 3) for
@@ -138,7 +138,7 @@ class IndividualCounterfactuals(_CounterfactualBase):
 
         time_limit is solver elapsed time in seconds. Solver version, objective
         bound, search/stop status, timing, model counts, and memory statistics
-        follow Explainer.solve; unavailable statistics remain None.
+        follow GlobalCounterfactualsSingleInput.solve; unavailable statistics remain None.
         """
         solution, result = self._solve(time_limit, seed=seed, execfile=execfile)
         result.update(original_input=list(self.X), counterfactual_input=None,
