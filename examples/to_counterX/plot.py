@@ -4,7 +4,7 @@ Usage: python plot.py [folder]   (folder defaults to OUT_FOLDER below)
 Writes the tables to PDFs/results_<month>_<day>_<hour>_<minute>_<second>.pdf next to this script
 and opens it in Adobe Acrobat, or the default PDF viewer if Acrobat is unavailable.
 Pages: individual, global (single input), global multi-input, and budgeted global.
-One row per dataset. The first two pages report mean solver seconds, mean changed
+One row per .stats file, i.e. per run.sh run: dataset, key and seed. The first two pages report mean solver seconds, mean changed
 features/weights overall and by true class, and solver status counts. Change means
 include solved examples only, including feasible results without proved optimality.
 The individual page splits the inputs by status: optimal, feasible (a counterfactual
@@ -230,7 +230,7 @@ def write_report(folder, pdf):
             headers = ["Network\nweights"] + headers
             subset = table.reindex(columns=columns)
             fig, ax = plt.subplots(figsize=(16, max(6, 0.3 * len(table) + 1.5)))
-            fig.subplots_adjust(left=0.16, right=0.98, top=0.82, bottom=0.08)
+            fig.subplots_adjust(left=0.02, right=0.98, top=0.82, bottom=0.08)
             fig.suptitle(title, fontsize=14, y=0.97)
             fig.text(0.5, 0.91, f"{folder.name} | {note}", ha="center", fontsize=9)
             metadata_note = "Network weights include zero-valued entries and exclude biases."
@@ -249,17 +249,27 @@ def write_report(folder, pdf):
             if subset.empty:
                 ax.text(0.5, 0.5, "No .stats files found.", ha="center", va="center", transform=ax.transAxes)
             else:
-                cells = [[cell_value(value, column) for column, value in zip(columns, values)]
-                         for values in subset.itertuples(index=False, name=None)]
-                grid = ax.table(cellText=cells, rowLabels=labels, colLabels=headers,
+                # The dataset is an ordinary first column, not a row label, because
+                # loc="center" centres only the ordinary columns on the page.
+                cells = [[label] + [cell_value(value, column) for column, value in zip(columns, values)]
+                         for label, values in zip(labels, subset.itertuples(index=False, name=None))]
+                grid = ax.table(cellText=cells, colLabels=["Dataset"] + headers,
                                 loc="center", cellLoc="center")
                 grid.auto_set_font_size(False)
                 grid.set_fontsize(9)
+                # Size each column to its widest text instead of stretching all columns
+                # equally across the page.
+                grid.auto_set_column_width(list(range(len(columns) + 1)))
                 grid.scale(1, 1.4)
                 for (r, c), cell in grid.get_celld().items():
                     if r == 0:
                         cell.set_height(cell.get_height() * (2 if short in ("Multi", "Budget") else 2.6))
                         cell.set_text_props(weight="bold")
+                    elif c == 0:
+                        # Padding is a fraction of the cell width, so the wide dataset
+                        # column needs less of it.
+                        cell.PAD = 0.03
+                        cell.set_text_props(ha="left")
             report.savefig(fig)
             plt.close(fig)
 

@@ -32,7 +32,7 @@ class CounterfactualPlotTests(unittest.TestCase):
             pages = self.capture_report(folder)
         cells = pages[3]["cells"]
         for r, mode in ((1, "at most"), (2, "exactly")):
-            self.assertEqual([cells[(r, column)] for column in range(11)],
+            self.assertEqual([cells[(r, column)] for column in range(1, 12)],
                              ["12", "3", mode] + ["-"] * 8)
 
     def test_result_budget_metadata_takes_precedence_over_parameter_fallbacks(self):
@@ -152,14 +152,14 @@ class CounterfactualPlotTests(unittest.TestCase):
             "Budgeted global counterfactual explanations (40 inputs)",
         ])
         cells = pages[3]["cells"]
-        headers = [cells[(0, column)] for column in range(11)]
+        headers = [cells[(0, column)] for column in range(1, 12)]
         self.assertIn("Upper bound\non flips", headers)
         self.assertNotIn("Lower\nbound", headers)
-        self.assertEqual([cells[(1, column)] for column in range(11)],
+        self.assertEqual([cells[(1, column)] for column in range(1, 12)],
                          ["12", "3", "at most", "40", "Feasible", "5", "12.5%", "2", "11", "2.25", "2.50"])
-        self.assertEqual([cells[(2, column)] for column in range(11)], ["8"] + ["-"] * 10)
-        self.assertEqual(cells[(1, -1)], "current")
-        self.assertEqual(cells[(2, -1)], "legacy")
+        self.assertEqual([cells[(2, column)] for column in range(1, 12)], ["8"] + ["-"] * 10)
+        self.assertEqual(cells[(1, 0)], "current")
+        self.assertEqual(cells[(2, 0)], "legacy")
         self.assertIn("Lower\nbound", pages[2]["cells"].values())
         self.assertTrue(any("maximal only when status is Optimal" in text for text in pages[3]["notes"]))
         self.assertTrue(any("Weight changes are not minimized" in text for text in pages[3]["notes"]))
@@ -182,8 +182,8 @@ class CounterfactualPlotTests(unittest.TestCase):
             "Budgeted global counterfactual explanations",
         ])
         for page in pages:
-            self.assertEqual(page["cells"][(1, -1)], "large")
-            self.assertEqual(page["cells"][(2, -1)], "small (100 × 12)")
+            self.assertEqual(page["cells"][(1, 0)], "large")
+            self.assertEqual(page["cells"][(2, 0)], "small (100 × 12)")
 
     def test_individual_page_splits_solved_into_optimal_and_feasible(self):
         with TemporaryDirectory() as directory:

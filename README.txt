@@ -33,7 +33,7 @@ Full counterfactual pipeline
 examples/to_counterX/full_pipeline.py trains one network with nn2 from a key,
 then explains it on a balanced sample of the full dataset (training plus test
 rows): 20 examples per true class by default (--examples-per-class), drawn with
-the key's seed. The run stops before training if a class has too few examples.
+the run's seed. The run stops before training if a class has too few examples.
 Four methods use the same sample:
   individual       fewest changed input features that flip each prediction
   global           fewest changed weights that flip each prediction separately
@@ -41,22 +41,28 @@ Four methods use the same sample:
   global_budgeted  most flipped predictions with at most k (or exactly k)
                    shared weight changes
 
---key is required and has no default; examples/to_counterX/keys/ holds one key
-per dataset in data/streed. Run one dataset from the project root:
-.venv/bin/python -B examples/to_counterX/full_pipeline.py --key examples/to_counterX/keys/anneal.key
+--key is required and has no default. The dataset and the seed come from
+--instance and --seed, or else from the key's "instance" and "seed"; nn2 rejects
+a value given both ways. examples/to_counterX/keys/ holds the settings shared by
+every dataset, in one key, default.key, with neither field, and
+examples/to_counterX/instances.txt lists the datasets of data/streed. Run one
+dataset from the project root:
+.venv/bin/python -B examples/to_counterX/full_pipeline.py --key examples/to_counterX/keys/default.key --instance data/streed/anneal.csv --seed 2027
+--instance is relative to the current folder. The seed drives the train/test
+split, training, the sampled examples and the counterfactual solvers.
 
 Nothing is written to a solution file by default: the trained network stays an
 in-memory object (classifier.network_) and is passed directly to the explainers.
 --solution PATH is an option, only for when you want the network saved as nn2
 JSON; none of the bundled scripts use it.
 
-Every bundled key trains with nn2's solver runner (timelimit_solver 120 seconds,
-binary weights, 30% test split, seed 2027) and sets these top-level example
-settings, which are read by the pipeline, not by nn2:
-  individual_time_limit       20     solver seconds per example
-  global_time_limit           20     solver seconds per example
-  global_multiple_time_limit  20     solver seconds for the one shared solve
-  global_budgeted_time_limit  20     solver seconds for the one budgeted solve
+default.key trains with nn2's solver runner (timelimit_solver 120 seconds,
+binary weights, 30% test split) and sets these top-level example settings,
+which are read by the pipeline, not by nn2:
+  individual_time_limit       5      solver seconds per example
+  global_time_limit           5      solver seconds per example
+  global_multiple_time_limit  5      solver seconds for the one shared solve
+  global_budgeted_time_limit  5      solver seconds for the one budgeted solve
   global_budgeted_k           1      weight-change budget k
   global_budgeted_exact       false  at most k changes (true: exactly k)
   verbosity                   0      1 prints each example's result as a C line
@@ -100,16 +106,29 @@ GlobalBudgetedFlipRate its fraction of the sample, and
 GlobalBudgetedObjectiveBound an upper bound on the maximum flip count.
 NetworkWeights counts weight entries, including zeros and excluding biases.
 
-Run every dataset, 8 at a time, in the background:
+Run every key on every dataset with every seed, 8 runs at a time, in the
+background:
 ./examples/to_counterX/run.sh
 
-Options are forwarded to every dataset, for example:
-./examples/to_counterX/run.sh --global-budgeted-k 3 --global-budgeted-time-limit 30
+Its defaults are set at the top of the script, and each has an option that
+overrides it:
+  keys=keys                --keys DIR         folder of shared keys (*.key)
+  instances=instances.txt  --instances FILE   one dataset path per line
+  seed_start=2027          --seed-start N     the first seed
+  seeds=1                  --seeds N          seeds seed_start .. seed_start+N-1
+Paths set at the top are relative to the script's folder, and paths given as
+options to the current folder. Datasets in the instances file are relative to
+that file's folder, and blank lines and lines starting with # are skipped. A
+key must not set "instance" or "seed". Every other option is forwarded to each
+run, for example:
+./examples/to_counterX/run.sh --seeds 5 --global-budgeted-k 3 --global-budgeted-time-limit 30
 
-The terminal returns at once, closing it does not stop the run, and the script
-prints the command that does. Progress goes to examples/to_counterX/run.log and
-each dataset's records go to examples/to_counterX/out/<dataset>.stats; a failed
-dataset is recorded there and the others still run. run.sh always uses
+The keys folder, the instances file (including every dataset it lists) and the
+seeds are checked before anything runs. The terminal returns at once, closing it
+does not stop the run, and the script prints the command that does. Progress
+goes to examples/to_counterX/run.log and each run's records go to
+examples/to_counterX/out/<dataset>.<key>.seed<seed>.stats; a failed run is
+recorded there and in run.log, and the others still run. run.sh always uses
 counterX's .venv. Edit k in the script to change how many run at once.
 
 Generate the report from out/, or from another folder of .stats files:
@@ -117,7 +136,8 @@ Generate the report from out/, or from another folder of .stats files:
 
 It writes examples/to_counterX/PDFs/results_<month>_<day>_<hour>_<minute>_<second>.pdf
 and opens it in Adobe Acrobat, or else the default PDF viewer. Each page has one
-row per dataset:
+row per .stats file, that is per run (dataset, key and seed), labelled with its
+file name:
   1 individual: mean solver time and mean changed features, overall and per
     true class, and the numbers of Optimal, Feasible, Infeasible and Unknown
     inputs

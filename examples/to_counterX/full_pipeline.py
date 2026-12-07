@@ -1,7 +1,10 @@
 """Train the network described by a key and explain it.
 
-keys/ holds one key per dataset in data/streed; --key is required and has no default. The explainers
-use the trained network in memory; --solution also saves it to a file.
+--key is required and has no default. The dataset and seed come from --instance and --seed, or
+else from the key's "instance" and "seed"; nn2 rejects a value given both ways. keys/ holds
+settings shared by every dataset, with neither field: run.sh gives each key every dataset listed
+in instances.txt and every seed. The explainers use the trained network in memory; --solution
+also saves it to a file.
 
 For a balanced sample of the full dataset (20 examples per class by default; the
 run stops with an error, before training, if any class has fewer), it reports four
@@ -217,7 +220,14 @@ def emit_statistics(prefix, records, unit):
 def main(argv=None):
     parser = ProtocolArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--key", type=Path, required=True,
-                        help="the dataset's key, e.g. keys/anneal.key (required)")
+                        help="the experiment's key, e.g. keys/default.key (required)")
+    parser.add_argument("--instance", type=Path,
+                        help="the dataset, relative to the current folder; the key must then have "
+                             "no instance (default: the key's instance)")
+    parser.add_argument("--seed", type=int,
+                        help="seed for the train/test split, training, the sampled examples and the "
+                             "counterfactual solvers; the key must then have no seed "
+                             "(default: the key's seed, else nn2's)")
     parser.add_argument("--solution", type=Path,
                         help="also save the trained network to this nn2 JSON file "
                              "(default: none; the explainers use the network in memory)")
@@ -264,11 +274,19 @@ def main(argv=None):
         require_examples_per_class(y, args.examples_per_class)
         full_dataset[:] = X, y
 
+    # --instance is made absolute here, because nn2 resolves relative paths from base_dir.
+    overrides = {}
+    if args.instance is not None:
+        overrides["instance"] = str(args.instance.expanduser().resolve())
+    if args.seed is not None:
+        overrides["seed"] = args.seed
+
     # Train exactly as nn2's experiment.py does with this key.
     with key_without_example_settings(args.key) as (key, key_settings):
         settings = example_settings(args, key_settings)
         # Relative paths in the key resolve from its own folder, as nn2 resolves them.
-        result = run_experiment(key, base_dir=args.key.expanduser().resolve().parent,
+        result = run_experiment(key, overrides=overrides,
+                                base_dir=args.key.expanduser().resolve().parent,
                                 on_parameters=print_parameters)
     verbosity = settings["verbosity"]
     time_limits = {"individual": settings["individual_time_limit"],

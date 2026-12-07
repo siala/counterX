@@ -143,8 +143,9 @@ class CombinedExperimentTests(unittest.TestCase):
         )
         config = {"runner": "solver", "seed": seed, "data": {"instance": "unused.csv"}}
 
-        def train(key, *, base_dir, on_parameters):
+        def train(key, *, overrides, base_dir, on_parameters):
             self.assertEqual(base_dir, Path(directory).resolve())  # the original key's folder
+            self.overrides = overrides
             on_parameters(config)
             return {"classifier": classifier, "config": config,
                     "statistics": SimpleNamespace(records=lambda: {})}
@@ -277,6 +278,13 @@ class CombinedExperimentTests(unittest.TestCase):
         self.assertEqual(record["new_predictions"], [8 if p == -3 else -3 for p in predictions])
         self.assertEqual(record["changed_weights"], 1)
         self.assertEqual(len(record["changes"]), 1)
+
+    def test_instance_and_seed_options_reach_nn2_as_overrides(self):
+        self.run_example()
+        self.assertEqual(self.overrides, {})  # the key's own instance and seed
+        self.run_example(extra_args=("--instance", "data/one.csv", "--seed", "3"))
+        # The instance is relative to the current folder, so it is passed as an absolute path.
+        self.assertEqual(self.overrides, {"instance": str(Path("data/one.csv").resolve()), "seed": 3})
 
     def test_multiple_time_limit_override_is_used_once(self):
         _, _, _, batch, _, _ = self.run_example(extra_args=("--global-multiple-time-limit", "7"))
@@ -438,27 +446,67 @@ class CombinedExperimentTests(unittest.TestCase):
 
 
 class BatchRunnerTests(unittest.TestCase):
-    def test_batch_runner_forwards_budget_arguments_to_each_dataset(self):
+    """run.sh in a copy of the project whose python prints its arguments instead of running."""
+
+    def make_project(self, root, instances):
+        folder = root / "examples" / "to_counterX"
+        (folder / "keys").mkdir(parents=True)
+        python = root / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@"\n')
+        python.chmod(0o755)
+        (folder / "run.sh").write_text((ROOT / "examples" / "to_counterX" / "run.sh").read_text())
+        for name in ("first", "second"):
+            (folder / "keys" / f"{name}.key").write_text("{}")
+        (root / "data").mkdir()
+        for name in ("one", "two"):
+            (root / "data" / f"{name}.csv").write_text("")
+        (root / "lists").mkdir()
+        (root / "lists" / "instances.txt").write_text(instances)
+        return folder
+
+    def run_batch(self, root, folder, *arguments):
+        # Every value is given, so editing the defaults at the top of run.sh changes nothing here.
+        # Paths given as options are relative to the current folder, not to the script's folder.
+        return subprocess.run(["bash", str(folder / "run.sh"), "--keys", "examples/to_counterX/keys",
+                               "--instances=lists/instances.txt", *arguments],
+                              cwd=root, capture_output=True, text=True, timeout=10,
+                              env={**os.environ, "RUN_DETACHED": "1"})
+
+    def test_batch_runner_runs_every_key_dataset_and_seed_with_forwarded_options(self):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
-            folder = root / "examples" / "to_counterX"
-            (folder / "keys").mkdir(parents=True)
-            python = root / ".venv" / "bin" / "python"
-            python.parent.mkdir(parents=True)
-            python.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@"\n')
-            python.chmod(0o755)
-            runner = folder / "run.sh"
-            runner.write_text((ROOT / "examples" / "to_counterX" / "run.sh").read_text())
-            for name in ("first", "second"):
-                (folder / "keys" / f"{name}.key").write_text("{}")
+            root = Path(directory).resolve()
+            # Datasets are relative to the instances file; blank lines and # lines are skipped.
+            folder = self.make_project(root, "# a comment\n../data/one.csv\n\n  ../data/two.csv \r\n")
             forwarded = ["--global-budgeted-k", "2", "--global-budgeted-exact",
                          "--global-budgeted-time-limit", "7", "--solution", "path with spaces.sol"]
-            subprocess.run(["bash", str(runner), *forwarded], check=True, capture_output=True,
-                           text=True, timeout=10, env={**os.environ, "RUN_DETACHED": "1"})
-            for name in ("first", "second"):
-                arguments = (folder / "out" / f"{name}.stats").read_text().splitlines()
-                self.assertEqual(arguments, ["-B", "full_pipeline.py", "--key",
-                                              f"keys/{name}.key", *forwarded])
+            result = self.run_batch(root, folder, "--seed-start", "7", "--seeds", "2", *forwarded)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            runs = [(dataset, key, seed) for dataset in ("one", "two") for key in ("first", "second")
+                    for seed in (7, 8)]
+            self.assertEqual(sorted(path.name for path in (folder / "out").iterdir()),
+                             sorted(f"{dataset}.{key}.seed{seed}.stats" for dataset, key, seed in runs))
+            for dataset, key, seed in runs:
+                arguments = (folder / "out" / f"{dataset}.{key}.seed{seed}.stats").read_text().splitlines()
+                self.assertEqual(arguments, ["-B", "full_pipeline.py",
+                                             "--key", str(folder / "keys" / f"{key}.key"),
+                                             "--instance", str(root / "data" / f"{dataset}.csv"),
+                                             "--seed", str(seed), *forwarded])
+
+    def test_batch_runner_rejects_bad_options_and_datasets_before_running(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            folder = self.make_project(root, "../data/one.csv\n../data/missing.csv\n")
+            for arguments, message in ((["--seed", "3"], "--seed is set for each run"),
+                                       (["--instance=x.csv"], "--instance=x.csv is set for each run"),
+                                       (["--seeds", "0"], "--seeds must be a positive integer"),
+                                       (["--seed-start", "-1"], "--seed-start must be a nonnegative"),
+                                       ([], "does not exist: ../data/missing.csv")):
+                with self.subTest(arguments=arguments):
+                    result = self.run_batch(root, folder, *arguments)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(message, result.stderr)
+                    self.assertFalse((folder / "out").exists())
 
 
 if __name__ == "__main__":
