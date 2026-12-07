@@ -106,7 +106,7 @@ class ExampleSettingsTests(unittest.TestCase):
             text = json.dumps(settings)
             key.write_text(text)
             with example.key_without_example_settings(key) as (stripped, extracted):
-                self.assertEqual(stripped.parent, key.parent)
+                self.assertNotEqual(stripped.parent, key.parent)  # the keys folder stays clean
                 self.assertEqual(extracted["global_multiple_time_limit"], 7)
                 self.assertEqual(extracted["global_budgeted_k"], 2)
                 self.assertIs(extracted["global_budgeted_exact"], True)
@@ -143,7 +143,8 @@ class CombinedExperimentTests(unittest.TestCase):
         )
         config = {"runner": "solver", "seed": seed, "data": {"instance": "unused.csv"}}
 
-        def train(key, *, on_parameters):
+        def train(key, *, base_dir, on_parameters):
+            self.assertEqual(base_dir, Path(directory).resolve())  # the original key's folder
             on_parameters(config)
             return {"classifier": classifier, "config": config,
                     "statistics": SimpleNamespace(records=lambda: {})}

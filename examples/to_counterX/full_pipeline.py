@@ -105,8 +105,10 @@ def key_without_example_settings(key):
     """Yield (key nn2 can read, the EXAMPLE_SETTINGS fields the key sets).
 
     nn2 rejects top-level fields it does not know, so a key with any of these is
-    rewritten without them, beside the original so relative paths resolve the same
-    way, and deleted afterwards. parameters.verbosity, nn2's solver verbosity, is kept.
+    rewritten without them to the system's temporary folder, never beside the original,
+    and deleted afterwards. The caller passes nn2 the original key's folder as base_dir
+    so relative paths resolve the same way. parameters.verbosity, nn2's solver verbosity,
+    is kept.
     """
     settings = json.loads(key.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
     found = {name: settings.pop(name) for name in EXAMPLE_SETTINGS
@@ -114,7 +116,7 @@ def key_without_example_settings(key):
     if not found:
         yield key, {}
         return
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=key.parent, prefix=f".{key.stem}.",
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", prefix=f"{key.stem}.",
                                      suffix=".key", delete=False) as stripped:
         json.dump(settings, stripped)
     try:
@@ -265,7 +267,9 @@ def main(argv=None):
     # Train exactly as nn2's experiment.py does with this key.
     with key_without_example_settings(args.key) as (key, key_settings):
         settings = example_settings(args, key_settings)
-        result = run_experiment(key, on_parameters=print_parameters)
+        # Relative paths in the key resolve from its own folder, as nn2 resolves them.
+        result = run_experiment(key, base_dir=args.key.expanduser().resolve().parent,
+                                on_parameters=print_parameters)
     verbosity = settings["verbosity"]
     time_limits = {"individual": settings["individual_time_limit"],
                    "global": settings["global_time_limit"]}

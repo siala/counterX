@@ -50,11 +50,11 @@ in-memory object (classifier.network_) and is passed directly to the explainers.
 --solution PATH is an option, only for when you want the network saved as nn2
 JSON; none of the bundled scripts use it.
 
-Every bundled key trains with nn2's solver runner (timelimit_solver 5 seconds,
+Every bundled key trains with nn2's solver runner (timelimit_solver 120 seconds,
 binary weights, 30% test split, seed 2027) and sets these top-level example
 settings, which are read by the pipeline, not by nn2:
-  individual_time_limit       10     solver seconds per example
-  global_time_limit           10     solver seconds per example
+  individual_time_limit       20     solver seconds per example
+  global_time_limit           20     solver seconds per example
   global_multiple_time_limit  20     solver seconds for the one shared solve
   global_budgeted_time_limit  20     solver seconds for the one budgeted solve
   global_budgeted_k           1      weight-change budget k
