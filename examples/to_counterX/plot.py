@@ -1,6 +1,6 @@
 """Summarise counterfactual statistics in four PDF pages, one table per method.
 
-Usage: python plot.py [folder]   (folder defaults to the out/ next to this script)
+Usage: python plot.py [folder]   (folder defaults to OUT_FOLDER below)
 Writes the tables to PDFs/results_<month>_<day>_<hour>_<minute>_<second>.pdf next to this script
 and opens it in Adobe Acrobat, or the default PDF viewer if Acrobat is unavailable.
 Pages: individual, global (single input), global multi-input, and budgeted global.
@@ -17,8 +17,14 @@ excluding biases). Each page title gives the number of inputs per true class, su
 "20 class 0 + 20 class 1 inputs" (a range when datasets differ), and each dataset label gives its size as instances (training plus test)
 times features, as the pipeline logged them. Missing or unreported values are shown
 as "-". Recorded budget settings are shown even when the budgeted solve has not yet
-reported a result.
+reported a result, unless its time limit was 0. A method skipped with a time limit
+of 0 reports nothing, so its page shows "-" for that dataset.
 """
+
+# Folder of .stats files read when none is given on the command line.
+# A relative path is taken from this script's folder; an absolute path is used as is.
+OUT_FOLDER = "out"
+
 import json
 import re
 import subprocess
@@ -55,8 +61,12 @@ def read_stats(path):
         tag, name, value = parts
         if tag == "S":
             stats[name] = value
-        elif tag == "P" and name in ("global_budgeted_k", "global_budgeted_exact"):
+        elif tag == "P" and name in ("global_budgeted_k", "global_budgeted_exact",
+                                     "global_budgeted_time_limit"):
             parameters[name] = value
+    # A time limit of 0 means the budgeted method was skipped: show no budget settings.
+    if parameters.pop("global_budgeted_time_limit", None) in ("0", "0.0"):
+        parameters.clear()
     if "global_budgeted_k" in parameters:
         stats.setdefault("GlobalBudgetedWeightBudget", parameters["global_budgeted_k"])
     mode = {"0": "at_most", "1": "exact", "false": "at_most", "true": "exact"}.get(
@@ -257,7 +267,8 @@ def write_report(folder, pdf):
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     here = Path(__file__).resolve().parent
-    folder = Path(args[0]) if args else here / "out"
+    folder = Path(args[0]) if args else here / OUT_FOLDER
+    
     pdf_folder = here / "PDFs"
     pdf_folder.mkdir(exist_ok=True)
     pdf = pdf_folder / f"results_{datetime.now():%m_%d_%H_%M_%S}.pdf"

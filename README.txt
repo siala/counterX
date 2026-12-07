@@ -1,135 +1,135 @@
+counterX computes counterfactual explanations for binary neural networks trained
+with nn2, using IBM CP Optimizer through DOcplex.
+
+Setup
+
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install scikit-learn pandas docplex
+python -m pip install scikit-learn pandas docplex matplotlib
 
-Solving also requires a CP Optimizer executable discoverable by DOcplex.
-Alternatively, pass its path to solve(execfile="/path/to/cpoptimizer").
+Solving also requires a CP Optimizer executable. The pipeline scripts use the
+cpoptimizer in .venv/bin when it is there; otherwise DOcplex looks for one on
+PATH. Library users can also pass solve(execfile="/path/to/cpoptimizer").
 
-Dataset notebooks
+Training uses nn2 in place from its own checkout, ~/git/nn2 by default; set
+NN2_ROOT to use another location. nn2 is not copied into counterX. Run
+everything with counterX's .venv: if your shell activates another virtualenv
+(such as nn2's), call .venv/bin/python explicitly, as the commands below do.
+The counterfactual library itself (lib/) needs only DOcplex, not nn2.
 
-Each CSV in data/streed has examples/<dataset>/<dataset>.ipynb and its own
-<dataset>.key, copied from the Anneal settings. Activate a Python environment with
-the notebook dependencies (for example, nn2/.venv), and run the notebook from its
-folder or the project root. Set NN2_ROOT if the nn2 checkout is not at ../nn2.
-After loading the dataset, each notebook plots the full-dataset class distribution
-with the number of examples labeled for every class.
-The first run saves that dataset's trained network to <dataset>.sol. Later
-runs preserve it unless SAVE_TRAINED_SOLUTION is set to True.
-Every notebook evaluates model (weight) and individual counterfactuals only on
-the same balanced test evaluation rows.
-Both sample 100 examples per true class without replacement (seed 2027). If the
-smallest test class has fewer than 100 examples, both sample that smaller count
-from every class: min(100, smallest test-class count) examples per class.
-Training and predictive-accuracy evaluation still use the full splits. Text
-statistics and plots summarize the rows evaluated by each counterfactual method.
-The final cell saves the three plots (class distribution and two counterfactual
-plots), one per page, to
-examples/<dataset>/<dataset>_counterfactual_plots.pdf. Rerunning the cell replaces
-that PDF without rerunning the counterfactual evaluations.
+Training classifiers with nn2
 
-Run all dataset notebooks with up to 8 in parallel and save outputs in place:
-./examples/run_all_notebooks.sh
-Edit the default K in the script or override it, for example:
-K=4 ./examples/run_all_notebooks.sh
-Use K=1 for sequential execution and --dry-run to list the launch order.
-On an error, the script stops launching new notebooks, waits for active ones
-to finish, and exits with a nonzero status.
-The runner defaults to python from PATH, using the active environment.
-Set PYTHON=/path/to/python to override the interpreter, or NN2_ROOT=/path/to/nn2
-to override the nn2 checkout location independently.
+examples/1_classifiers/run.sh trains one classifier per key in that folder
+(runners: solver, iterative, heuristic, mlp, logistic_regression, svm and
+decision_tree) on data/streed/anneal.csv with nn2's lib/experiment.py, one
+after another. Each log goes to out_<key name>.log beside the keys. The script
+drops other virtualenvs from PATH and uses counterX's .venv; set PYTHON to
+override the interpreter. Extra options are forwarded to experiment.py. No key
+sets nn2's "solution" option, so no network file is written.
+./examples/1_classifiers/run.sh
 
-Command-line experiments
+Full counterfactual pipeline
 
-Run one dataset with the active Python environment and CP Optimizer:
-python experiments/run_experiment.py anneal
+examples/to_counterX/full_pipeline.py trains one network with nn2 from a key,
+then explains it on a balanced sample of the full dataset (training plus test
+rows): 20 examples per true class by default (--examples-per-class), drawn with
+the key's seed. The run stops before training if a class has too few examples.
+Four methods use the same sample:
+  individual       fewest changed input features that flip each prediction
+  global           fewest changed weights that flip each prediction separately
+  global_multiple  fewest shared weight changes that flip every prediction at once
+  global_budgeted  most flipped predictions with at most k (or exactly k)
+                   shared weight changes
 
-The runner discovers datasets in data/streed and uses a reproducible 20%
-stratified test split (split seed 2027). It calls nn2's solve_instance with only
-the training and test arrays, leaving every training parameter at its current
-NN2 default. It does not read experiments/keys or override solver settings.
-Resolved training parameters are recorded in the output.
-Model accuracy is evaluated on the full training and test splits.
-Both model (weight) and individual counterfactuals use the same test sample:
-min(100, smallest test-class count) examples from each class, without replacement.
-The counterfactual solver limit defaults to 300 elapsed seconds per example.
-Counterfactual inputs and feature domains follow NN2's resolved binary encoding:
-with zero_to_minus_one enabled, they use -1/1. This preserves feature-change
-counts; reported old/new input values use the encoded coordinates.
-Both counterfactual methods use CP Optimizer's default optimality tolerances.
-For these datasets and the five-neuron architecture, the tolerances are below
-one change, so an Optimal result still certifies the minimum integer change count.
-Outer elapsed runtime, including model construction, is reported separately
-from solver runtime.
+--key is required and has no default; examples/to_counterX/keys/ holds one key
+per dataset in data/streed. Run one dataset from the project root:
+.venv/bin/python -B examples/to_counterX/full_pipeline.py --key examples/to_counterX/keys/anneal.key
 
-The newly trained network is saved to experiments/solutions/<dataset>.sol.
-Use --output-dir to change the solution directory, --nn2-root to select the nn2
-checkout, and --test-size to change the held-out fraction. --cf-samples-per-class
-and --cf-time-limit affect counterfactual evaluation only. Use --help for the
-available options. ./experiments/run.sh launches all 23 datasets in parallel
-and saves their logs in experiments/output/.
+Nothing is written to a solution file by default: the trained network stays an
+in-memory object (classifier.network_) and is passed directly to the explainers.
+--solution PATH is an option, only for when you want the network saved as nn2
+JSON; none of the bundled scripts use it.
 
-Output records start with C for comments, P for parameters, and S for statistics,
-each followed by a space. Parameter and statistic records contain a name and a
-JSON value. This convention applies to every command-line tool here
-(run_experiment.py, report_logs.py, run.sh) and is defined in
-experiments/records.py. All output, including help, argument errors and Python
-warnings, goes to standard output and is flushed as soon as it is written;
-nothing is written to standard error. Output from nn2 and other libraries is
-forwarded line by line as it happens: its comment lines pass through unchanged
-and every other line, including nn2's own P and S records, gains a C prefix.
-Statistics include model accuracy and the per-example and aggregate
-counterfactual results, including solver runtime, elapsed runtime, solve status,
-objective values and solver memory when available.
-Each method's summary includes overall and per-class measurement counts, means,
-minima, maxima and totals. Missing measurements are null and excluded from means;
-optimal_changed_count includes only solver-reported Optimal results. Accuracy values
-are fractions from 0 to 1; runtime is in seconds and solver_memory_mib is in MiB.
-To retain the output, redirect it to a log, for example:
-mkdir -p experiments/output
-python experiments/run_experiment.py anneal > experiments/output/anneal.log
+Every bundled key trains with nn2's solver runner (timelimit_solver 5 seconds,
+binary weights, 30% test split, seed 2027) and sets these top-level example
+settings, which are read by the pipeline, not by nn2:
+  individual_time_limit       10     solver seconds per example
+  global_time_limit           10     solver seconds per example
+  global_multiple_time_limit  20     solver seconds for the one shared solve
+  global_budgeted_time_limit  20     solver seconds for the one budgeted solve
+  global_budgeted_k           1      weight-change budget k
+  global_budgeted_exact       false  at most k changes (true: exactly k)
+  verbosity                   0      1 prints each example's result as a C line
+A key without them gets 3, 3, 10 and 10 seconds, k=2, at most k, and verbosity
+0. Each setting has a command-line option of the same name that overrides the
+key, for example --global-budgeted-k 3 or --global-budgeted-exact. A budget
+larger than the network's weight count is rejected before any counterfactual is
+computed. The solver's own verbosity stays in the key's "parameters".
 
-Run the experiment-runner checks with:
-python -m unittest -v test_experiments
+A time limit of 0 skips that method: it is not solved, and the output has only
+its P record (showing 0.0) and a "C Skipping ..." comment, no S records, so its
+page in the report shows "-". For example, to run only the budgeted method:
+--individual-time-limit 0 --global-time-limit 0 --global-multiple-time-limit 0
+When the budgeted method is skipped, its k is not checked against the network.
 
-PDF reports from experiment logs
+nn2 recodes binary features from 0/1 to -1/1 before training (its
+zero_to_minus_one option, on by default), so the explainers work on the recoded
+inputs. In an individual counterfactual a binary feature may take either value,
+any other feature may take any value observed in the dataset, and each changed
+feature counts one. Individual changes are reported in dataset values (0/1).
 
-Install the report dependency in your active Python environment:
-python -m pip install -r experiments/requirements-reports.txt
+Each solve ends with one status: Optimal (the change count is proved minimal,
+or the flip count maximal), Feasible (a result was found but not proved
+optimal), Infeasible (proved that no counterfactual exists) or Unknown (no
+result and no proof, for example when the time limit ran out). Training is also
+time-limited, so the trained network can differ between runs, and a short limit
+can return a network that predicts the same class for every input. All its
+individual counterfactuals are then Infeasible: when a whole dataset is
+Infeasible, check its FinalTrainConfusion record.
 
-Generate one PDF per log in experiments/output/, beside its source log:
-python experiments/report_logs.py
+Output records start with C (comment), P (parameter) or S (statistic); P and S
+records carry a name and a JSON value. nn2's lib/output.py defines the format.
+Individual* and Global* statistics cover all sampled examples, and
+IndividualClass<c>* and GlobalClass<c>* each true class: the numbers of
+Examples, Solved, Optimal, Infeasible and Unknown, plus change counts and solver
+times. GlobalMultiple* and GlobalBudgeted* each describe one shared solve.
+GlobalBudgetedCounterfactual lists the sampled rows, predictions, shared weight
+changes, flipped_indices within the sample and flipped_rows in the original
+dataset. GlobalBudgetedFlippedInputs is the achieved flip count,
+GlobalBudgetedFlipRate its fraction of the sample, and
+GlobalBudgetedObjectiveBound an upper bound on the maximum flip count.
+NetworkWeights counts weight entries, including zeros and excluding biases.
 
-Report selected files, a directory, or a quoted glob pattern:
-python experiments/report_logs.py experiments/output/audiology.log experiments/output/vote.log
-python experiments/report_logs.py 'experiments/output/*.log'
+Run every dataset, 8 at a time, in the background:
+./examples/to_counterX/run.sh
 
-PDFs are saved beside each input log by default. To choose another directory:
-python experiments/report_logs.py experiments/output --output-dir reports
+Options are forwarded to every dataset, for example:
+./examples/to_counterX/run.sh --global-budgeted-k 3 --global-budgeted-time-limit 30
 
-The reports use only the logs; they do not train models, run solvers, or require
-the original datasets. They include predictive quality, counterfactual outcomes,
-optimal change distributions, elapsed runtime distributions, class/correctness
-breakdowns, solver memory, frequent changes, and experiment settings. Failed runs
-still receive a report with available results and the logged diagnostic.
+The terminal returns at once, closing it does not stop the run, and the script
+prints the command that does. Progress goes to examples/to_counterX/run.log and
+each dataset's records go to examples/to_counterX/out/<dataset>.stats; a failed
+dataset is recorded there and the others still run. run.sh always uses
+counterX's .venv. Edit k in the script to change how many run at once.
 
-Counterfactual percentages use recorded cases, with evaluated/planned counts
-shown explicitly. Minimum-change statistics use proven-optimal cases; feasible
-incumbents are reported separately. Timings include unsuccessful attempts.
-Null/nonfinite measurements are excluded, with valid counts retained. Quartiles
-and percentiles use linear interpolation. Summary-only logs retain their logged
-aggregates but cannot supply quantiles, plots, or per-row comparisons.
+Generate the report from out/, or from another folder of .stats files:
+.venv/bin/python -B examples/to_counterX/plot.py [folder]
 
-Progress, data notes and errors are C lines on standard output.
-Malformed records are skipped with a warning. Duplicate row IDs retain the last
-record per method. If runs were appended to one file, only the latest run is
-reported. Existing PDFs are replaced atomically; distinct inputs sharing a
-dataset name receive numbered filenames rather than overwriting one another.
-Reports are snapshots: rerun the command after experiments finish. A nonzero
-exit code means a report could not be generated, not merely that the recorded
-experiment failed. Reports for the remaining readable files are still generated.
+It writes examples/to_counterX/PDFs/results_<month>_<day>_<hour>_<minute>_<second>.pdf
+and opens it in Adobe Acrobat, or else the default PDF viewer. Each page has one
+row per dataset:
+  1 individual: mean solver time and mean changed features, overall and per
+    true class, and the numbers of Optimal, Feasible, Infeasible and Unknown
+    inputs
+  2 global (single input): the same for changed weights, without Feasible
+  3 global multi-input: status, shared changed weights, lower bound and timing
+  4 budgeted global: weight budget and mode, achieved flips and their
+    percentage, shared changed weights, upper bound on flips, status and timing
+Every page shows the network's weight count, and each dataset label gives its
+size (instances x features). Missing or unreported values are shown as "-".
 
-Run the report checks with:
-python -m unittest -v test_log_reports
+Tests:
+.venv/bin/python -B -m unittest -v test_full_pipeline test_full_pipeline_plots
 
 Counterfactual library
 
@@ -146,46 +146,11 @@ The single-input global variant minimizes weight changes for one prediction;
 the multiple-input variant minimizes shared weight changes that flip every
 supplied prediction; the budgeted variant maximizes flips under a fixed weight
 budget. Shared implementation helpers live in lib/_counterfactuals_base.py.
-
-Full counterfactual pipeline
-
-examples/to_counterX/full_pipeline.py trains once and evaluates four
-methods on the same balanced sample: individual feature changes, single-input
-weight changes, shared weight changes that flip every input, and shared weight
-changes that maximize flips under a budget.
-
-Run one dataset from the project root:
-.venv/bin/python -B examples/to_counterX/full_pipeline.py --key examples/to_counterX/keys/anneal.key --global-budgeted-k 1
-
-The bundled keys set global_budgeted_k to 1, global_budgeted_exact to false,
-and global_budgeted_time_limit to 20 seconds. These are top-level example
-settings; they do not change nn2 training parameters. Override them with
---global-budgeted-k, --[no-]global-budgeted-exact, and
---global-budgeted-time-limit. With no setting in a key, the budgeted defaults
-are k=2, at most k changes, and 10 solver seconds. A budget larger than the
-trained network's weight count is rejected before counterfactual evaluation.
-
-Launch all datasets in the background, forwarding the same overrides to each:
-./examples/to_counterX/run.sh --global-budgeted-k 1 --global-budgeted-time-limit 20
-
-Progress goes to examples/to_counterX/run.log and each dataset's records go to
-examples/to_counterX/out/<dataset>.stats. GlobalBudgetedCounterfactual records
-the sampled rows, predictions, shared edits, flipped_indices within the sample,
-and flipped_rows in the original dataset. GlobalBudgetedFlippedInputs is the
-achieved flip count, GlobalBudgetedFlipRate is its fraction of sampled inputs,
-and GlobalBudgetedObjectiveBound is an upper bound on the maximum flip count.
-A zero-flip incumbent is distinct from an interrupted search with no incumbent.
-
-Generate the four-page report (one table per method):
-.venv/bin/python -B examples/to_counterX/plot.py
-
-Reports go to examples/to_counterX/PDFs/. The fourth page shows each dataset's
-weight budget and mode, achieved flips and percentage, shared changes, upper
-bound, status, and timing. Older logs without budgeted results show missing
-values; rerun the experiments to obtain measurements for the new method.
-
-Tests:
-.venv/bin/python -B -m unittest -v test_full_pipeline test_full_pipeline_plots
+Every class takes the network as an object: a trained nn2 network
+(classifier.network_) or its JSON data as a dict, as in the examples below.
+A .sol path is accepted too, but nothing requires a file, and the explainers
+never write one. Import the classes from the project root. counterX's lib shares its package
+name with nn2's lib, which is how full_pipeline.py uses both.
 
 Budgeted global counterfactuals (Paper/paper.tex, Section 3)
 
@@ -205,7 +170,7 @@ while changing at most k weight entries. Use exact=True in the constructor to
 require exactly k changes. k must be an integer between zero and the total
 number of weight entries. Each changed entry costs one, including originally
 zero weights; the inputs, biases, and architecture stay fixed. The first
-argument can also be a .sol path or a trained nn2 network object.
+argument can also be a trained nn2 network object, or optionally a .sol path.
 
 X must be a nonempty two-dimensional batch without class labels. Rows retain
 their order, and duplicates count separately. flipped_indices are zero-based
@@ -222,24 +187,25 @@ are None. A valid zero-flip result returns a network and an empty index list.
 Results also include weight_budget, exact_budget, timing, solver statistics,
 and search/stop status, as with the other explainers.
 
-Tests:
-python -m unittest -v test_global_counterfactuals_budgeted
-
 Individual counterfactuals (Paper/paper.tex, Section 4)
 
 from lib.individual_counterfactuals import IndividualCounterfactuals
 
-# X contains only integer features, without the class label.
-# For binary features, explicitly allow 0 and 1 at each coordinate.
-explainer = IndividualCounterfactuals(
-    "examples/anneal/anneal.sol", X, feature_domains=[{0, 1}] * len(X)
-)
+# The network is an in-memory object: here its nn2 JSON data as a dict; a
+# trained nn2 network (classifier.network_) works the same way.
+network = {"W": [[[1], [1], [1]]], "b": [[0]], "low_activation": -1}
+# X contains only integer features, without the class label, in the coding the
+# network was trained on: nn2 recodes binary features to -1/1 by default, so
+# allow both values at each binary coordinate ({0, 1} if zero_to_minus_one=0).
+X = [1, -1, -1]
+explainer = IndividualCounterfactuals(network, X, feature_domains=[{-1, 1}] * len(X))
 result = explainer.solve(time_limit=300)
 print(result["status"], result["changed_count"])
 print(result["counterfactual_input"])
 print(result["changes"])
 
-The saved network remains fixed. Each changed input coordinate costs one.
+This prints Optimal 1: changing feature 2 from -1 to 1 flips the prediction.
+The network remains fixed. Each changed input coordinate costs one.
 Supply one finite integer domain per feature, containing its original value:
 {X[i]} makes feature i immutable; (0, 2) allows only 0 and 2; range(0, 3)
 allows 0, 1, and 2. Unit-step ranges are stored compactly. Continuous values
@@ -259,4 +225,4 @@ Single-input weight counterfactuals are available through
 lib.global_counterfactuals_single_input.GlobalCounterfactualsSingleInput.
 
 Tests:
-python -m unittest -v test_individual_counterfactuals test_global_counterfactuals_single_input test_global_counterfactuals_multiple_inputs test_global_counterfactuals_budgeted
+.venv/bin/python -B -m unittest -v test_individual_counterfactuals test_global_counterfactuals_single_input test_global_counterfactuals_multiple_inputs test_global_counterfactuals_budgeted

@@ -53,9 +53,17 @@ class ExampleSettingsTests(unittest.TestCase):
                 self.assertEqual(self.settings(key, **cli)["global_multiple_time_limit"], expected)
 
     def test_invalid_multiple_limits_fail_before_training(self):
-        for value in (None, 0, -1, True, "3", float("nan"), float("inf")):
+        for value in (None, -1, True, "3", float("nan"), float("inf")):
             with self.subTest(value=value), self.assertRaises(SystemExit):
                 self.settings({"global_multiple_time_limit": value})
+
+    def test_zero_time_limits_are_accepted_from_key_and_command_line(self):
+        for name in ("individual_time_limit", "global_time_limit",
+                     "global_multiple_time_limit", "global_budgeted_time_limit"):
+            with self.subTest(name=name):
+                self.assertEqual(self.settings({name: 0})[name], 0.0)
+                self.assertEqual(self.settings({name: 5}, **{name: 0.0})[name], 0.0)
+                self.assertEqual(self.settings({name: 0}, **{name: 5.0})[name], 5.0)
 
     def test_budgeted_settings_use_cli_then_key_then_independent_defaults(self):
         defaults = self.settings({"global_multiple_time_limit": 99, "global_time_limit": 77})
@@ -78,7 +86,7 @@ class ExampleSettingsTests(unittest.TestCase):
         invalid = {
             "global_budgeted_k": (None, -1, True, False, 1.0, "3", float("nan"), float("inf")),
             "global_budgeted_exact": (None, 0, 1, "true"),
-            "global_budgeted_time_limit": (None, 0, -1, True, "3", float("nan"), float("inf")),
+            "global_budgeted_time_limit": (None, -1, True, "3", float("nan"), float("inf")),
         }
         for field, values in invalid.items():
             for value in values:
@@ -114,7 +122,8 @@ class ExampleSettingsTests(unittest.TestCase):
 class CombinedExperimentTests(unittest.TestCase):
     def run_example(self, *, status="Optimal", extra_args=(), disagree=False,
                     budgeted_status="Optimal", flipped_indices=(1,), budgeted_disagree=False,
-                    key_settings=None, expect_budget_error=False):
+                    key_settings=None, expect_budget_error=False, skipped=()):
+        """skipped names the methods whose time limit the arguments set to 0."""
         X = np.array([[0, 0], [1, 1], [0, 2], [1, 3]], dtype=int)
         # Deliberately disagree with the network: flips concern predictions, not true labels.
         y = np.array([8, -3, 8, -3])
@@ -224,24 +233,29 @@ class CombinedExperimentTests(unittest.TestCase):
 
         self.assertEqual(result, 0)
         training.assert_called_once()
-        self.assertEqual(individual.call_count, len(rows))
-        self.assertEqual(single.call_count, len(rows))
-        self.assertEqual(multiple.call_count, 1)
-        self.assertIs(multiple.call_args.args[0], network)
-        np.testing.assert_array_equal(multiple.call_args.args[1], encoded[rows])
-        budget.assert_called_once()
-        self.assertIs(budget.call_args.args[0], network)
-        np.testing.assert_array_equal(budget.call_args.args[1], encoded[rows])
-        for solver in single_solvers[:len(rows)]:
-            solver.assert_called_once_with(time_limit=3.0, seed=seed)
-        for solver in single_solvers[len(rows):]:
-            solver.assert_called_once_with(time_limit=5.0, seed=seed)
+        self.assertEqual(individual.call_count, 0 if "individual" in skipped else len(rows))
+        self.assertEqual(single.call_count, 0 if "global" in skipped else len(rows))
+        for method, factory in (("global_multiple", multiple), ("global_budgeted", budget)):
+            if method in skipped:
+                factory.assert_not_called()
+                continue
+            factory.assert_called_once()
+            self.assertIs(factory.call_args.args[0], network)
+            np.testing.assert_array_equal(factory.call_args.args[1], encoded[rows])
+        # Individual solvers come first (3 s by default), then global ones (--global-time-limit 5).
+        limits = ([] if "individual" in skipped else [3.0] * len(rows)) + \
+                 ([] if "global" in skipped else [5.0] * len(rows))
+        self.assertEqual(len(single_solvers), len(limits))
+        for solver, limit in zip(single_solvers, limits):
+            solver.assert_called_once_with(time_limit=limit, seed=seed)
         records = {}
         for line in output.getvalue().splitlines():
             fields = line.split(maxsplit=2)
             if len(fields) == 3 and fields[0] in ("P", "S"):
                 records[(fields[0], fields[1])] = fields[2]
-        return records, rows, classes[original_codes].tolist(), batch, budgeted, budget.call_args.kwargs
+        self.output = output.getvalue()
+        return (records, rows, classes[original_codes].tolist(), batch, budgeted,
+                budget.call_args.kwargs if budget.called else None)
 
     def test_all_methods_share_one_run_and_multiple_results_preserve_sample_order(self):
         records, rows, predictions, batch, budgeted, budget_options = self.run_example()
@@ -362,6 +376,60 @@ class CombinedExperimentTests(unittest.TestCase):
 
     def test_budget_larger_than_network_is_rejected_before_counterfactual_solves(self):
         self.run_example(extra_args=("--global-budgeted-k", "7"), expect_budget_error=True)
+
+    def test_zero_time_limit_skips_only_that_method(self):
+        prefixes = {"individual": "Individual", "global": "Global",
+                    "global_multiple": "GlobalMultiple", "global_budgeted": "GlobalBudgeted"}
+        for method, prefix in prefixes.items():
+            with self.subTest(method=method):
+                option = f"--{method.replace('_', '-')}-time-limit"
+                records, *_ = self.run_example(extra_args=(option, "0"), skipped=(method,))
+                self.assertEqual(records[("P", f"{method}_time_limit")], "0.0")
+                self.assertIn(f"C Skipping {method} counterfactuals: {method}_time_limit is 0",
+                              self.output.splitlines())
+                # The skipped method reports no statistics; every other method still does.
+                for other, other_prefix in prefixes.items():
+                    count = "Examples" if other in ("individual", "global") else "Inputs"
+                    self.assertEqual(("S", other_prefix + count) in records, other != method)
+
+    def test_each_method_ends_with_a_dashed_line_after_its_statistics(self):
+        # Longer prefixes first: GlobalMultiple and GlobalBudgeted records also start with Global.
+        sections = (("GlobalMultiple", 2), ("GlobalBudgeted", 3), ("Individual", 0), ("Global", 1))
+        separator = "C " + "-" * 80
+        for skipped in ((), ("individual",), ("global_multiple",)):
+            with self.subTest(skipped=skipped):
+                extra = tuple(arg for method in skipped
+                              for arg in (f"--{method.replace('_', '-')}-time-limit", "0"))
+                self.run_example(extra_args=extra, skipped=skipped)
+                lines = self.output.splitlines()
+                self.assertEqual(lines.count(separator), 4)
+                self.assertEqual(lines[-1], separator)
+                ended = 0
+                for line in lines:
+                    if line == separator:
+                        ended += 1
+                    elif line.startswith("S "):
+                        name = line.split()[1]
+                        section = next((i for prefix, i in sections if name.startswith(prefix)), None)
+                        if section is not None:
+                            self.assertEqual(section, ended, name)
+
+    def test_zero_time_limits_in_the_key_skip_every_method(self):
+        limits = {f"{method}_time_limit": 0 for method in
+                  ("individual", "global", "global_multiple", "global_budgeted")}
+        # run_example always passes --global-time-limit 5, which overrides the key; reset it to 0.
+        records, *_ = self.run_example(
+            key_settings=limits, extra_args=("--global-time-limit", "0"),
+            skipped=("individual", "global", "global_multiple", "global_budgeted"))
+        self.assertEqual(records[("S", "NetworkWeights")], "6")
+        self.assertFalse(any(name.startswith(("Individual", "Global")) for tag, name in records if tag == "S"))
+
+    def test_budget_larger_than_network_is_allowed_when_budgeted_method_is_skipped(self):
+        records, *_ = self.run_example(
+            extra_args=("--global-budgeted-k", "7", "--global-budgeted-time-limit", "0"),
+            skipped=("global_budgeted",))
+        self.assertEqual(records[("P", "global_budgeted_k")], "7")
+        self.assertNotIn(("S", "GlobalBudgetedStatus"), records)
 
     def test_budgeted_prediction_disagreement_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "disagrees"):

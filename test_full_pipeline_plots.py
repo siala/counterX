@@ -46,6 +46,20 @@ class CounterfactualPlotTests(unittest.TestCase):
             path.write_text("P global_budgeted_k 3\nP global_budgeted_exact invalid\n")
             self.assertNotIn("GlobalBudgetedBudgetMode", plots.read_stats(path))
 
+    def test_skipped_budgeted_method_shows_no_budget_settings(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "skipped.stats"
+            path.write_text("P global_budgeted_time_limit 0.0\n"
+                            "P global_budgeted_k 3\nP global_budgeted_exact 1\n")
+            stats = plots.read_stats(path)
+            self.assertNotIn("GlobalBudgetedWeightBudget", stats)
+            self.assertNotIn("GlobalBudgetedBudgetMode", stats)
+            path.write_text("P global_budgeted_time_limit 20.0\n"
+                            "P global_budgeted_k 3\nP global_budgeted_exact 1\n")
+            stats = plots.read_stats(path)
+            self.assertEqual(stats["GlobalBudgetedWeightBudget"], "3")
+            self.assertEqual(stats["GlobalBudgetedBudgetMode"], "exact")
+
     def test_budgeted_fields_preserve_maximization_units_and_zero_values(self):
         stats = {
             "NetworkWeights": "12", "GlobalBudgetedInputs": "40",

@@ -1,6 +1,6 @@
-"""Train the network described by a key (keys/anneal.key by default) and explain it.
+"""Train the network described by a key and explain it.
 
-keys/ holds one key per dataset in data/streed; choose one with --key. The explainers
+keys/ holds one key per dataset in data/streed; --key is required and has no default. The explainers
 use the trained network in memory; --solution also saves it to a file.
 
 For a balanced sample of the full dataset (20 examples per class by default; the
@@ -19,7 +19,9 @@ each defaulting to 10 seconds. "global_budgeted_k" defaults to 2, and
 "global_budgeted_exact" defaults to false (at most k changes).
 The corresponding --individual-time-limit, --global-time-limit,
 --global-multiple-time-limit, --global-budgeted-time-limit, --global-budgeted-k,
-and --[no-]global-budgeted-exact options override the key. For N examples the
+and --[no-]global-budgeted-exact options override the key. A time limit of 0
+skips its method: it is not solved and reports no S records, only a C comment
+(its P record shows the 0). For N examples the
 counterfactual solver budget is N x (individual limit + global limit) + both
 shared solve limits, plus model building. Optimality must be proved to certify
 a minimum change count or a maximum flip count.
@@ -78,6 +80,10 @@ METHODS = (
     ("global", "weights", lambda solution, x, domains: GlobalCounterfactualsSingleInput(solution, x)),
 )
 
+# Printed as a C line at the end of each method's output, after its statistics (or its
+# "Skipping" line), so the four methods are easy to tell apart in a log.
+SECTION_END = "-" * 80
+
 
 def use_cpoptimizer_beside_python():
     """docplex finds cpoptimizer through PATH; prefer the one in this Python's venv."""
@@ -134,8 +140,9 @@ def example_settings(args, key_settings):
         elif name == "global_budgeted_exact":
             if type(value) is not bool:
                 sys.exit(f"Error: {source} must be true or false, not {value!r}")
-        elif isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < inf:
-            sys.exit(f"Error: {source} must be a positive number of seconds, not {value!r}")
+        elif isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < inf:
+            sys.exit(f"Error: {source} must be a positive number of seconds, or 0 to skip "
+                     f"that method, not {value!r}")
         else:
             value = float(value)
         settings[name] = value
@@ -207,8 +214,8 @@ def emit_statistics(prefix, records, unit):
 
 def main(argv=None):
     parser = ProtocolArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--key", type=Path, default=HERE / "keys" / "anneal.key",
-                        help="the dataset's key (default: keys/anneal.key)")
+    parser.add_argument("--key", type=Path, required=True,
+                        help="the dataset's key, e.g. keys/anneal.key (required)")
     parser.add_argument("--solution", type=Path,
                         help="also save the trained network to this nn2 JSON file "
                              "(default: none; the explainers use the network in memory)")
@@ -217,17 +224,19 @@ def main(argv=None):
                              "(default: 20)")
     parser.add_argument("--individual-time-limit", type=float,
                         help="solver seconds for each individual counterfactual, i.e. each example; "
-                             "overrides the key's individual_time_limit (default: the key's, else 3)")
+                             "0 skips them; overrides the key's individual_time_limit "
+                             "(default: the key's, else 3)")
     parser.add_argument("--global-time-limit", type=float,
                         help="solver seconds for each global counterfactual, i.e. each example; "
-                             "overrides the key's global_time_limit (default: the key's, else 3)")
+                             "0 skips them; overrides the key's global_time_limit "
+                             "(default: the key's, else 3)")
     parser.add_argument("--global-multiple-time-limit", type=float,
                         help="solver seconds for one shared global counterfactual over all sampled "
-                             "inputs; overrides the key's global_multiple_time_limit "
+                             "inputs; 0 skips it; overrides the key's global_multiple_time_limit "
                              "(default: 10 seconds)")
     parser.add_argument("--global-budgeted-time-limit", type=float,
                         help="solver seconds for maximizing flips under a shared weight budget; "
-                             "overrides global_budgeted_time_limit (default: 10 seconds)")
+                             "0 skips it; overrides global_budgeted_time_limit (default: 10 seconds)")
     parser.add_argument("--global-budgeted-k", type=int,
                         help="number of shared weight changes allowed by the budgeted model; "
                              "overrides global_budgeted_k (default: 2)")
@@ -271,7 +280,8 @@ def main(argv=None):
     network = classifier.network_
     weight_count = sum(len(row) for matrix in read_network(network)["W"] for row in matrix)
     emit_record("S", "NetworkWeights", weight_count)
-    if settings["global_budgeted_k"] > weight_count:
+    # The budget only matters when the budgeted method runs (time limit above 0).
+    if settings["global_budgeted_time_limit"] and settings["global_budgeted_k"] > weight_count:
         raise ValueError(f"global_budgeted_k={settings['global_budgeted_k']} exceeds the network's "
                          f"{weight_count} weight entries")
     if args.solution is not None:
@@ -300,8 +310,17 @@ def main(argv=None):
     def dataset_value(column, value):
         return 0 if column in binary_columns and value == -1 else value
 
-    results = []
+    def skipped(method):
+        """A method whose time limit is 0 is not run; say so, and end its section, instead."""
+        if settings[f"{method}_time_limit"]:
+            return False
+        comment(f"Skipping {method} counterfactuals: {method}_time_limit is 0")
+        comment(SECTION_END)
+        return True
+
     for method, unit, make_explainer in METHODS:
+        if skipped(method):
+            continue
         comment(f"Computing {method} counterfactuals: fewest changed {unit} that flip the prediction")
         records = []
         for row, label, prediction in zip(rows, y[rows], predicted):
@@ -324,82 +343,84 @@ def main(argv=None):
             records.append(record)
             if verbosity == 1:
                 comment(f"{method}_counterfactual.example {format_value(record, json_quotes=True)}")
-        results.append((method, unit, records))
-
-    # Statistics over all sampled examples, then per class, e.g. IndividualOptimal, GlobalClass0Optimal.
-    for method, unit, records in results:
+        # Statistics over all sampled examples, then per class, e.g. IndividualOptimal, GlobalClass0Optimal.
         emit_statistics(method.capitalize(), records, unit)
         for label in np.unique(y[rows]):
             emit_statistics(f"{method.capitalize()}Class{label}",
                             [record for record in records if record["class"] == label], unit)
+        comment(SECTION_END)
 
     # One shared network must flip every selected input. These are batch statistics,
     # not per-example averages or separate optimization problems for each class.
-    comment("Computing global_multiple counterfactual: fewest shared weight changes "
-            "that flip every sampled prediction")
-    explainer = GlobalCounterfactualsMultipleInputs(network, encoded[rows].tolist())
-    original_predictions = classifier.classes_[np.asarray(explainer.original_predictions, dtype=int)]
-    if not np.array_equal(original_predictions, predicted):
-        raise RuntimeError("The explained batch network disagrees with the trained classifier")
-    outcome = explainer.solve(time_limit=settings["global_multiple_time_limit"], seed=config["seed"])
-    new_predictions = outcome["counterfactual_predictions"]
-    if new_predictions is not None:
-        new_predictions = classifier.classes_[np.asarray(new_predictions, dtype=int)].tolist()
-    record = {
-        "rows": rows, "classes": y[rows].tolist(), "predictions": original_predictions.tolist(),
-        "new_predictions": new_predictions, "status": outcome["status"],
-        "optimal": outcome["optimal"], "changed_weights": outcome["changed_count"],
-        "changes": outcome["changes"], "solver_seconds": outcome["solver_seconds"],
-        "objective_bound": outcome["objective_bound"],
-    }
-    emit_record("S", "GlobalMultipleCounterfactual", record, json_quotes=True)
-    statistics = {
-        "Inputs": len(rows), "Status": outcome["status"], "Optimal": outcome["optimal"],
-        "ChangedWeights": outcome["changed_count"], "ObjectiveBound": outcome["objective_bound"],
-        "SolverTime": outcome["solver_seconds"], "Runtime": outcome["runtime_seconds"],
-        "SearchStatus": outcome["search_status"], "StopCause": outcome["stop_cause"],
-    }
-    for name, value in statistics.items():
-        emit_record("S", f"GlobalMultiple{name}", value)
+    if not skipped("global_multiple"):
+        comment("Computing global_multiple counterfactual: fewest shared weight changes "
+                "that flip every sampled prediction")
+        explainer = GlobalCounterfactualsMultipleInputs(network, encoded[rows].tolist())
+        original_predictions = classifier.classes_[np.asarray(explainer.original_predictions, dtype=int)]
+        if not np.array_equal(original_predictions, predicted):
+            raise RuntimeError("The explained batch network disagrees with the trained classifier")
+        outcome = explainer.solve(time_limit=settings["global_multiple_time_limit"], seed=config["seed"])
+        new_predictions = outcome["counterfactual_predictions"]
+        if new_predictions is not None:
+            new_predictions = classifier.classes_[np.asarray(new_predictions, dtype=int)].tolist()
+        record = {
+            "rows": rows, "classes": y[rows].tolist(), "predictions": original_predictions.tolist(),
+            "new_predictions": new_predictions, "status": outcome["status"],
+            "optimal": outcome["optimal"], "changed_weights": outcome["changed_count"],
+            "changes": outcome["changes"], "solver_seconds": outcome["solver_seconds"],
+            "objective_bound": outcome["objective_bound"],
+        }
+        emit_record("S", "GlobalMultipleCounterfactual", record, json_quotes=True)
+        statistics = {
+            "Inputs": len(rows), "Status": outcome["status"], "Optimal": outcome["optimal"],
+            "ChangedWeights": outcome["changed_count"], "ObjectiveBound": outcome["objective_bound"],
+            "SolverTime": outcome["solver_seconds"], "Runtime": outcome["runtime_seconds"],
+            "SearchStatus": outcome["search_status"], "StopCause": outcome["stop_cause"],
+        }
+        for name, value in statistics.items():
+            emit_record("S", f"GlobalMultiple{name}", value)
+        comment(SECTION_END)
 
     # Reverse the shared problem: fix the change budget and maximize flipped rows.
-    budget_mode = "exact" if settings["global_budgeted_exact"] else "at_most"
-    comment("Computing global_budgeted counterfactual: most flipped sampled predictions "
-            f"with {budget_mode} {settings['global_budgeted_k']} shared weight changes")
-    explainer = GlobalCounterfactualsBudgeted(
-        network, encoded[rows].tolist(), k=settings["global_budgeted_k"],
-        exact=settings["global_budgeted_exact"])
-    original_predictions = classifier.classes_[np.asarray(explainer.original_predictions, dtype=int)]
-    if not np.array_equal(original_predictions, predicted):
-        raise RuntimeError("The explained budgeted network disagrees with the trained classifier")
-    outcome = explainer.solve(time_limit=settings["global_budgeted_time_limit"], seed=config["seed"])
-    new_predictions = outcome["counterfactual_predictions"]
-    if new_predictions is not None:
-        new_predictions = classifier.classes_[np.asarray(new_predictions, dtype=int)].tolist()
-    flipped_indices = outcome["flipped_indices"]
-    flipped_rows = None if flipped_indices is None else [rows[index] for index in flipped_indices]
-    record = {
-        "rows": rows, "classes": y[rows].tolist(), "predictions": original_predictions.tolist(),
-        "new_predictions": new_predictions, "status": outcome["status"],
-        "optimal": outcome["optimal"], "changed_weights": outcome["changed_count"],
-        "changes": outcome["changes"], "solver_seconds": outcome["solver_seconds"],
-        "runtime_seconds": outcome["runtime_seconds"], "objective_bound": outcome["objective_bound"],
-        "weight_budget": settings["global_budgeted_k"], "exact_budget": settings["global_budgeted_exact"],
-        "flipped_count": outcome["flipped_count"], "flipped_indices": flipped_indices,
-        "flipped_rows": flipped_rows,
-    }
-    emit_record("S", "GlobalBudgetedCounterfactual", record, json_quotes=True)
-    statistics = {
-        "Inputs": len(rows), "Status": outcome["status"], "Optimal": outcome["optimal"],
-        "WeightBudget": settings["global_budgeted_k"], "BudgetMode": budget_mode,
-        "FlippedInputs": outcome["flipped_count"],
-        "FlipRate": None if outcome["flipped_count"] is None else outcome["flipped_count"] / len(rows),
-        "ChangedWeights": outcome["changed_count"], "ObjectiveBound": outcome["objective_bound"],
-        "SolverTime": outcome["solver_seconds"], "Runtime": outcome["runtime_seconds"],
-        "SearchStatus": outcome["search_status"], "StopCause": outcome["stop_cause"],
-    }
-    for name, value in statistics.items():
-        emit_record("S", f"GlobalBudgeted{name}", value)
+    if not skipped("global_budgeted"):
+        budget_mode = "exact" if settings["global_budgeted_exact"] else "at_most"
+        comment("Computing global_budgeted counterfactual: most flipped sampled predictions "
+                f"with {budget_mode} {settings['global_budgeted_k']} shared weight changes")
+        explainer = GlobalCounterfactualsBudgeted(
+            network, encoded[rows].tolist(), k=settings["global_budgeted_k"],
+            exact=settings["global_budgeted_exact"])
+        original_predictions = classifier.classes_[np.asarray(explainer.original_predictions, dtype=int)]
+        if not np.array_equal(original_predictions, predicted):
+            raise RuntimeError("The explained budgeted network disagrees with the trained classifier")
+        outcome = explainer.solve(time_limit=settings["global_budgeted_time_limit"], seed=config["seed"])
+        new_predictions = outcome["counterfactual_predictions"]
+        if new_predictions is not None:
+            new_predictions = classifier.classes_[np.asarray(new_predictions, dtype=int)].tolist()
+        flipped_indices = outcome["flipped_indices"]
+        flipped_rows = None if flipped_indices is None else [rows[index] for index in flipped_indices]
+        record = {
+            "rows": rows, "classes": y[rows].tolist(), "predictions": original_predictions.tolist(),
+            "new_predictions": new_predictions, "status": outcome["status"],
+            "optimal": outcome["optimal"], "changed_weights": outcome["changed_count"],
+            "changes": outcome["changes"], "solver_seconds": outcome["solver_seconds"],
+            "runtime_seconds": outcome["runtime_seconds"], "objective_bound": outcome["objective_bound"],
+            "weight_budget": settings["global_budgeted_k"], "exact_budget": settings["global_budgeted_exact"],
+            "flipped_count": outcome["flipped_count"], "flipped_indices": flipped_indices,
+            "flipped_rows": flipped_rows,
+        }
+        emit_record("S", "GlobalBudgetedCounterfactual", record, json_quotes=True)
+        statistics = {
+            "Inputs": len(rows), "Status": outcome["status"], "Optimal": outcome["optimal"],
+            "WeightBudget": settings["global_budgeted_k"], "BudgetMode": budget_mode,
+            "FlippedInputs": outcome["flipped_count"],
+            "FlipRate": None if outcome["flipped_count"] is None else outcome["flipped_count"] / len(rows),
+            "ChangedWeights": outcome["changed_count"], "ObjectiveBound": outcome["objective_bound"],
+            "SolverTime": outcome["solver_seconds"], "Runtime": outcome["runtime_seconds"],
+            "SearchStatus": outcome["search_status"], "StopCause": outcome["stop_cause"],
+        }
+        for name, value in statistics.items():
+            emit_record("S", f"GlobalBudgeted{name}", value)
+        comment(SECTION_END)
     return 0
 
 
