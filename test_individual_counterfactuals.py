@@ -241,7 +241,7 @@ class IndividualCounterfactualTests(unittest.TestCase):
 
     def test_one_hot_targets_count_original_features(self):
         x, groups = [1, 0, 0], [(0, 1, 2)]
-        for head in ("threshold", "max"):
+        for head in ("exact", "threshold", "max"):
             network = {"W": [[[1, 0, 0], [0, 1, 0], [0, 0, 1]]], "b": [[-1, -1, -1]],
                        "classes": [10, -7, 42], "head": head}
             for target in network["classes"]:

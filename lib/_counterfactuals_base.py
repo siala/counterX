@@ -110,16 +110,18 @@ class _CounterfactualBase:
             if any(type(b) is not int for b in biases):
                 raise ValueError("All biases must be integers")
             self.n.append(len(biases))
-        # As in nn2: two classes use one threshold output; three or more use one output
-        # per class, read by the 'threshold' head (score >= 0) or the 'max' head.
+        # nn2 calls score >= 0 the 'exact' head; older files use 'threshold'.
+        # Normalize only the internal name, preserving the original network metadata.
         self.head = self.original.get("head", "threshold")
+        if self.head == "exact":
+            self.head = "threshold"
         if self.n[-1] == 1 and self.head == "threshold":
             classes = 2
         elif self._multiclass and self.n[-1] >= 3 and self.head in ("threshold", "max"):
             classes = self.n[-1]
         elif self._multiclass:
-            raise ValueError("Use one threshold output for two classes, or one 'threshold' "
-                             "or 'max' output per class for three or more")
+            raise ValueError("Use one 'exact'/'threshold' output for two classes, or one "
+                             "'exact', 'threshold' or 'max' output per class for three or more")
         else:
             raise ValueError("Only single-output binary threshold networks are supported")
         self.low_activation = self.original.get("low_activation", 0)

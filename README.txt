@@ -33,6 +33,20 @@ interpreter. Extra options are forwarded to experiment.py. No key sets nn2's
 "solution" option, so no network file is written.
 ./examples/1_classifiers/Balance/run.sh
 
+Car Evaluation notebook
+
+Notebooks/car_evaluation_onehot_multiclass.ipynb follows the Balance Scale
+example with four car-acceptability classes. It reads data/car_evaluation/car.data
+and encodes the six original attributes into 21 one-hot columns inside the
+notebook. Run it with counterX's .venv and the usual NN2_ROOT checkout.
+The original UCI files and download details are in data/car_evaluation/.
+
+The notebook trains one network, plots overall and per-class accuracy, and
+targets exactly the Acceptable class on five held-out examples per true class.
+Buying and maintenance price categories cannot increase, passenger capacity
+stays fixed, and safety cannot decrease. Changes count original attributes.
+An exhaustive check over all 1,728 profiles verifies the counterfactual results.
+
 Full counterfactual pipeline
 
 examples/to_counterX/full_pipeline.py trains one network with nn2 from a key,
@@ -244,6 +258,9 @@ Supply one finite integer domain per feature, containing its original value:
 {X[i]} makes feature i immutable; (0, 2) allows only 0 and 2; range(0, 3)
 allows 0, 1, and 2. Unit-step ranges are stored compactly. Continuous values
 and fixed-point input_decimals networks are not supported.
+
+The threshold output head accepts both nn2's current "exact" name and the legacy
+"threshold" name. The supplied network and its head metadata are preserved.
 
 Set target_class to a class label to request that prediction instead of any
 flip. If the input already has the target prediction, zero changes are optimal.

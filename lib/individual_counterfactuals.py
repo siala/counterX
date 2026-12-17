@@ -47,7 +47,7 @@ class IndividualCounterfactuals(_CounterfactualBase):
 
     Both saved activation conventions (low_activation=-1 or 0) and arbitrary
     integer class labels are respected, as in the existing explainer. Multiclass
-    networks (one output per class, with the 'threshold' or 'max' head) are
+    networks (one output per class, with the 'exact'/'threshold' or 'max' head) are
     decoded as nn2 decodes them: the class of the first active output, or the
     first class when no output fires; the 'max' head activates every output with
     the largest score.

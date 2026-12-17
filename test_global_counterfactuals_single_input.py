@@ -102,6 +102,20 @@ class CounterfactualTests(unittest.TestCase):
         self.assertEqual(result["counterfactual_prediction"], 1)
         self.assertEqual(GlobalCounterfactualsSingleInput(self.path, [1]).original_prediction, 1)
 
+    def test_exact_head_preserves_network_metadata(self):
+        network = {"W": [[[1]]], "b": [[0]], "low_activation": -1, "head": "exact"}
+        original = deepcopy(network)
+        explainer = GlobalCounterfactualsSingleInput(network, [1])
+        result = explainer.solve(time_limit=10)
+        self.assertEqual(result["status"], "Optimal")
+        self.assertEqual(result["changed_count"], exhaustive_minimum(network, [1]))
+        self.assertEqual(result["original_prediction"], 1)
+        self.assertEqual(result["counterfactual_prediction"], 0)
+        self.assertEqual(result["network"]["head"], "exact")
+        self.assertEqual(reference_prediction(result["network"], [1]), 0)
+        self.assertEqual(explainer.original, original)
+        self.assertEqual(network, original)
+
     def test_minimum_two_changes(self):
         network = {"W": [[[1], [1], [1]]], "b": [[0]], "low_activation": -1}
         result = self.explainer(network, [1, 1, 1]).solve(time_limit=300)
