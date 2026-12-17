@@ -7,6 +7,7 @@ from copy import deepcopy
 from itertools import product
 import json
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -39,13 +40,24 @@ def reference_predictions(network, inputs, flat_weights=None):
     return predictions
 
 
-def exhaustive_minimum(network, inputs):
+def random_network(rng, inputs, weights):
+    """A small random single-output threshold network with weights from weights."""
+    widths = [inputs] + [rng.randint(1, 2)] * rng.randint(0, 1) + [1]
+    return {
+        "W": [[[rng.choice(weights) for _ in range(width)] for _ in range(previous)]
+              for previous, width in zip(widths, widths[1:])],
+        "b": [[rng.randint(-2, 2) for _ in range(width)] for width in widths[1:]],
+        "low_activation": rng.choice((-1, 0)),
+    }
+
+
+def exhaustive_minimum(network, inputs, domain=(-1, 0, 1)):
     """Enumerate shared networks, accepting only those that flip every row."""
     original = tuple(w for matrix in network["W"] for row in matrix for w in row)
     predictions = reference_predictions(network, inputs)
     return min(
         (sum(old != new for old, new in zip(original, candidate))
-         for candidate in product((-1, 0, 1), repeat=len(original))
+         for candidate in product(domain, repeat=len(original))
          if all(old != new for old, new in zip(
              predictions, reference_predictions(network, inputs, candidate)))),
         default=None,
@@ -53,7 +65,7 @@ def exhaustive_minimum(network, inputs):
 
 
 class GlobalCounterfactualTests(unittest.TestCase):
-    def assert_valid_flip(self, network, inputs, result):
+    def assert_valid_flip(self, network, inputs, result, domain=(-1, 0, 1)):
         candidate = result["network"]
         original = reference_predictions(network, inputs)
         predictions = reference_predictions(candidate, inputs)
@@ -66,7 +78,7 @@ class GlobalCounterfactualTests(unittest.TestCase):
         for layer, matrix in enumerate(candidate["W"]):
             for source, row in enumerate(matrix):
                 for destination, weight in enumerate(row):
-                    self.assertIn(weight, (-1, 0, 1))
+                    self.assertIn(weight, domain)
                     old = network["W"][layer][source][destination]
                     if old != weight:
                         changes.append(dict(layer=layer, source=source, destination=destination,
@@ -141,6 +153,44 @@ class GlobalCounterfactualTests(unittest.TestCase):
         self.assertEqual(result["original_predictions"], [1, 1])
         for field in ("counterfactual_predictions", "changed_count", "network", "changes"):
             self.assertIsNone(result[field])
+
+    def test_binary_weights_cannot_zero_a_weight(self):
+        # Only w = [0, 1] flips both rows, and nn2's binary_weights=1 excludes 0.
+        network = {"W": [[[-1], [-1]]], "b": [[-1]], "low_activation": -1}
+        inputs = [[-1, 0], [-1, 1]]
+        self.assertEqual(exhaustive_minimum(network, inputs), 2)
+        self.assertIsNone(exhaustive_minimum(network, inputs, (-1, 1)))
+        result = GlobalCounterfactualsMultipleInputs(network, inputs).solve(time_limit=10)
+        self.assertEqual(result["status"], "Optimal")
+        self.assertEqual(result["network"]["W"], [[[0], [1]]])
+        self.assert_valid_flip(network, inputs, result)
+        explainer = GlobalCounterfactualsMultipleInputs(network, inputs, weight_domain=(-1, 1))
+        result = explainer.solve(time_limit=10)
+        self.assertEqual(result["status"], "Infeasible")
+        for field in ("network", "changes", "changed_count", "counterfactual_predictions"):
+            self.assertIsNone(result[field])
+        with self.assertRaisesRegex(ValueError, "weight_domain"):
+            GlobalCounterfactualsMultipleInputs(network, inputs, weight_domain=(0, 1))
+
+    def test_random_networks_match_exhaustive_minimum_for_each_weight_domain(self):
+        rng = Random(2031)
+        for domain in ((-1, 1), (-2, -1, 1, 2), range(-2, 3)):
+            for case in range(10):
+                width = rng.randint(1, 2)
+                network = random_network(rng, width, domain)
+                inputs = [[rng.randint(-2, 2) for _ in range(width)]
+                          for _ in range(rng.randint(1, 3))]
+                with self.subTest(domain=domain, case=case, network=network, inputs=inputs):
+                    explainer = GlobalCounterfactualsMultipleInputs(network, inputs,
+                                                                    weight_domain=domain)
+                    result = explainer.solve(time_limit=10)
+                    expected = exhaustive_minimum(network, inputs, domain)
+                    if expected is None:
+                        self.assertEqual(result["status"], "Infeasible")
+                    else:
+                        self.assertEqual(result["status"], "Optimal")
+                        self.assertEqual(result["changed_count"], expected)
+                        self.assert_valid_flip(network, inputs, result, domain)
 
     def test_singleton_matches_single_input_explainer(self):
         network = {"W": [[[1], [1], [1]]], "b": [[0]], "low_activation": -1}
@@ -246,6 +296,16 @@ class GlobalCounterfactualTests(unittest.TestCase):
         self.assertEqual(result["objective_bound"], 1)
         self.assertEqual(exhaustive_minimum(network, inputs), 2)
         self.assert_valid_flip(network, inputs, result)
+
+    def test_returned_weight_must_belong_to_weight_domain(self):
+        explainer = GlobalCounterfactualsMultipleInputs({"W": [[[1]]], "b": [[0]]}, [[1]],
+                                                        weight_domain=(-1, 1))
+        solution = self.mock_solution(feasible=True)
+        solution.__getitem__.return_value = 0
+        solution.get_objective_values.return_value = (1,)
+        with patch.object(explainer.model, "solve", return_value=solution):
+            with self.assertRaisesRegex(AssertionError, "weight_domain"):
+                explainer.solve(time_limit=10)
 
     def test_returned_network_must_flip_every_input(self):
         explainer = GlobalCounterfactualsMultipleInputs({"W": [[[1]]], "b": [[0]]}, [[1], [0]])

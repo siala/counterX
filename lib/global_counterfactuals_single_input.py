@@ -1,4 +1,4 @@
-"""Flip one prediction by changing as few ternary network weights as possible.
+"""Flip one prediction by changing as few network weights as possible.
 
 Usage:
     from lib.global_counterfactuals_single_input import GlobalCounterfactualsSingleInput
@@ -11,21 +11,27 @@ The solution is nn2 JSON: a .sol path, the JSON data itself, or the trained nn2
 network object (e.g. classifier.network_), so nothing has to be written to disk.
 Input features and biases stay fixed. Only binary,
 single-output threshold networks with integer inputs are supported.
+Each weight takes a value from weight_domain (default (-1, 0, 1)).
 verbosity=1 prints CP Optimizer's search log to standard output during solve;
 verbosity=0 (the default) keeps the solver quiet.
 """
 
-from ._counterfactuals_base import _WeightCounterfactualBase
+from ._counterfactuals_base import TERNARY_WEIGHTS, _WeightCounterfactualBase
 
 
 class GlobalCounterfactualsSingleInput(_WeightCounterfactualBase):
     """Construct the weight counterfactual for one feature vector (without its label).
 
+    weight_domain is the finite collection of integers each weight may take, and
+    it must contain every original weight. The saved network does not record the
+    domain nn2 trained with, so the default is ternary, (-1, 0, 1). Pass nn2's
+    domain to match training: (-1, 1) for binary_weights=1, range(-R, R + 1) for
+    weight_bound=R, and [w for w in range(-R, R + 1) if w] for both.
     verbosity=1 prints CP Optimizer's search log during solve (default 0: quiet).
     """
 
-    def __init__(self, solution, X, *, verbosity=0):
-        super().__init__(solution, X, verbosity)
+    def __init__(self, solution, X, *, weight_domain=TERNARY_WEIGHTS, verbosity=0):
+        super().__init__(solution, X, verbosity, weight_domain=weight_domain)
         self.original_prediction = self.predict()
         self._build_weight_model([self.X], [self.original_prediction],
                                  name="global_counterfactuals_single_input")

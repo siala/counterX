@@ -29,7 +29,9 @@ class IndividualCounterfactuals(_CounterfactualBase):
     """Minimize feature Hamming distance from X under a fixed network.
 
     solution is a .sol path, nn2 JSON data or a trained nn2 network, as for
-    GlobalCounterfactualsSingleInput. X is an integer feature vector without its class label.
+    GlobalCounterfactualsSingleInput. Its weights may be any integers (nn2's
+    weight_bound allows more than {-1, 0, 1}); weights and biases stay fixed.
+    X is an integer feature vector without its class label.
     feature_domains supplies one finite
     collection of allowed integers per coordinate, each containing X[i]. A
     tuple such as (0, 2) allows exactly those two values; use range(0, 3) for
@@ -52,8 +54,11 @@ class IndividualCounterfactuals(_CounterfactualBase):
 
     target_class=None (default) accepts any class different from the original
     prediction. An integer target_class must be one of the network's class
-    labels and requires exactly that decoded prediction. If X already has the
-    requested class, its zero-change solution is optimal (already at target).
+    labels and requires exactly that class. Either way, the counterfactual must
+    single out its class: only its output fires (with the 'max' head, its score
+    is strictly the largest). A tie, or no output firing, does not count, even
+    though nn2's predict then returns the first tied class or the first class.
+    If X already singles out target_class, its zero-change solution is optimal.
 
     verbosity=1 prints CP Optimizer's search log during solve (default 0: quiet).
     """
@@ -117,47 +122,28 @@ class IndividualCounterfactuals(_CounterfactualBase):
             self.activations.append(activations)
             previous = activations
 
-        self.model.add(self._prediction_changes(scores, previous) if self.target_class is None
-                       else self._prediction_is(scores, previous, self.target_class))
+        targets = ([self.target_class] if self.target_class is not None
+                   else [c for c in self.classes if c != self.original_prediction])
+        self.model.add(self.model.logical_or(
+            [self._prediction_is(scores, previous, label) for label in targets]))
         self.change_count = self.model.sum(self.changed)
         self.model.add(self.model.minimize(self.change_count))
 
-    def _prediction_changes(self, scores, outputs):
-        """A constraint that the decoded class differs from the original prediction.
+    def _prediction_is(self, scores, outputs, label):
+        """A constraint that the network singles out label: only its output fires.
 
-        scores are the output scores; outputs are the output activations, which
-        exist only for the threshold head.
+        With the 'max' head, label's score must be strictly the largest. scores are
+        the output scores; outputs are the output activations, which exist only for
+        the threshold head.
         """
-        original = self.classes.index(self.original_prediction)
+        target = self.classes.index(label)
         if self.head == "max":
-            # The first largest score decides: another class must tie or beat the
-            # original class's score if it comes earlier, and beat it if it comes later.
-            return self.model.logical_or(
-                [scores[j] >= scores[original] for j in range(original)]
-                + [scores[j] > scores[original] for j in range(original + 1, len(scores))])
-        if len(outputs) == 1:
-            return (outputs[0] == 1) == (1 - original)
-        fires = [output == 1 for output in outputs]
-        if original == 0:
-            # The first class is also the prediction when no output fires.
-            return self.model.logical_and([outputs[0] != 1, self.model.logical_or(fires[1:])])
-        return self.model.logical_or([outputs[original] != 1] + fires[:original])
-
-    def _prediction_is(self, scores, outputs, target_class):
-        """Require the requested decoded label, including ties and the fallback."""
-        target = self.classes.index(target_class)
-        if self.head == "max":
-            # Earlier classes win ties; later classes may share the target's score.
             return self.model.logical_and(
-                [scores[target] > scores[j] for j in range(target)]
-                + [scores[target] >= scores[j] for j in range(target + 1, len(scores))])
+                [scores[target] > scores[j] for j in range(len(scores)) if j != target])
         if len(outputs) == 1:
             return (outputs[0] == 1) == target
-        if target == 0:
-            return self.model.logical_or([
-                outputs[0] == 1, self.model.logical_and([output != 1 for output in outputs])])
         return self.model.logical_and(
-            [outputs[target] == 1] + [outputs[j] != 1 for j in range(target)])
+            [(output == 1) if j == target else (output != 1) for j, output in enumerate(outputs)])
 
     def _validated_domains(self, feature_domains):
         try:
@@ -249,6 +235,7 @@ class IndividualCounterfactuals(_CounterfactualBase):
         tolerance below one implies an exact minimum.
         With target_class set, the input must predict that label; already being
         at the target permits zero changes. Without it, the prediction must flip.
+        Either way, the returned input singles out its class (no tie, and some output fires).
         Infeasible or interrupted searches with no solution return None for the
         counterfactual, its prediction, changed_count, and changes. A feasible
         incumbent is checked and returned even when optimality is unproved.
@@ -275,6 +262,8 @@ class IndividualCounterfactuals(_CounterfactualBase):
         if any(sum(candidate[column] for column in group) != 1 for group in self.one_hot_groups):
             raise AssertionError("Returned input does not have exactly one 1 in every one-hot group")
         prediction = self.predict(candidate)
+        if self._predict(candidate, unique=True) is None:
+            raise AssertionError("Returned input does not single out one class")
         if self.target_class is None:
             if prediction == self.original_prediction:
                 raise AssertionError("Returned input does not flip the fixed network's prediction")

@@ -15,11 +15,12 @@ from unittest.mock import MagicMock, Mock, patch
 from lib.individual_counterfactuals import IndividualCounterfactuals
 
 
-def reference_prediction(network, x):
+def reference_prediction(network, x, *, unique=False):
     """Evaluate fixed weights directly, without the implementation's evaluator.
 
     Several outputs decode as in nn2: the first active class, else the first class;
-    the 'max' head activates every output with the largest score.
+    the 'max' head activates every output with the largest score. unique=True
+    returns None unless exactly one output fires.
     """
     values = tuple(x)
     low = network.get("low_activation", 0)
@@ -33,6 +34,8 @@ def reference_prediction(network, x):
     if len(values) == 1:
         return network.get("classes", [0, 1])[int(values[0] == 1)]
     active = [label for label, value in zip(network["classes"], values) if value == 1]
+    if unique:
+        return active[0] if len(active) == 1 else None
     return (active or network["classes"])[0]
 
 
@@ -44,22 +47,28 @@ def changed_features(x, candidate, groups=()):
 
 
 def exhaustive_minimum(network, x, domains, groups=(), *, target_class=None):
+    """Fewest changed features to single out another class, or target_class."""
     original = reference_prediction(network, x)
+
+    def reached(candidate):
+        label = reference_prediction(network, candidate, unique=True)
+        return label is not None and (label != original if target_class is None
+                                      else label == target_class)
+
     return min(
         (changed_features(x, candidate, groups)
          for candidate in product(*domains)
          if all(sum(candidate[column] for column in group) == 1 for group in groups)
-         and (reference_prediction(network, candidate) != original if target_class is None
-              else reference_prediction(network, candidate) == target_class)),
+         and reached(candidate)),
         default=None,
     )
 
 
-def random_network(rng, inputs, *, classes, head="threshold"):
-    """A small random ternary network with zero or one hidden layer."""
+def random_network(rng, inputs, *, classes, head="threshold", weights=(-1, 0, 1)):
+    """A small random network with zero or one hidden layer and weights from weights."""
     widths = [inputs] + [rng.randint(1, 3)] * rng.randint(0, 1) + [1 if classes == 2 else classes]
     network = {
-        "W": [[[rng.choice((-1, 0, 1)) for _ in range(width)] for _ in range(previous)]
+        "W": [[[rng.choice(weights) for _ in range(width)] for _ in range(previous)]
               for previous, width in zip(widths, widths[1:])],
         "b": [[rng.randint(-2, 2) for _ in range(width)] for width in widths[1:]],
         "low_activation": rng.choice((-1, 0)),
@@ -89,6 +98,9 @@ class IndividualCounterfactualTests(unittest.TestCase):
         self.assertEqual(result["original_input"], list(x))
         self.assertEqual(result["original_prediction"], reference_prediction(network, x))
         self.assertEqual(result["counterfactual_prediction"], reference_prediction(network, candidate))
+        # No tie and no silent output layer: the prediction is singled out.
+        self.assertEqual(result["counterfactual_prediction"],
+                         reference_prediction(network, candidate, unique=True))
         if target_class is None:
             self.assertNotEqual(result["original_prediction"], result["counterfactual_prediction"])
         else:
@@ -189,8 +201,8 @@ class IndividualCounterfactualTests(unittest.TestCase):
         result = self.assert_matches_oracle(network, [0], [{0}], target_class=42)
         self.assertEqual(result["status"], "Infeasible")
 
-    def test_max_targets_obey_class_order_at_ties(self):
-        # Scores (x0, x1, 0): the last class cannot win a tie with either earlier class.
+    def test_max_targets_need_a_strictly_largest_score(self):
+        # Scores (x0, x1, 0): a target's score must beat every other score.
         network = {"W": [[[1, 0, 0], [0, 1, 0]]], "b": [[0, 0, 0]],
                    "classes": [7, 3, 5], "head": "max"}
         for target in network["classes"]:
@@ -198,14 +210,15 @@ class IndividualCounterfactualTests(unittest.TestCase):
                 result = self.assert_matches_oracle(network, [1, 0], [(0, 1)] * 2,
                                                     target_class=target)
                 self.assertEqual(result["changed_count"], {7: 0, 3: 2, 5: None}[target])
+        # (0, 0) ties all three scores: nn2 predicts 7 there, but a tie does not count.
         result = self.assert_matches_oracle(network, [-1, 0], [(-1, 0), {0}], target_class=7)
-        self.assertEqual(result["counterfactual_input"], [0, 0])
+        self.assertEqual(result["status"], "Infeasible")
         result = self.assert_matches_oracle(network, [0, 0], [(-1, 0)] * 2, target_class=5)
         self.assertEqual(result["counterfactual_input"], [-1, -1])
 
-    def test_threshold_target_accepts_no_output_fallback(self):
+    def test_threshold_target_rejects_no_output_fallback(self):
         # Scores (x - 1, -x - 1, -1). With x in {-1, 0}, class 4 only arises
-        # through all outputs being inactive; class 8 is never predicted.
+        # through all outputs being inactive, which does not count; class 8 never fires.
         for low in (-1, 0):
             network = {"W": [[[1, -1, 0]]], "b": [[-1, -1, -1]], "low_activation": low,
                        "classes": [4, 6, 8]}
@@ -213,15 +226,14 @@ class IndividualCounterfactualTests(unittest.TestCase):
                 with self.subTest(low=low, target=target):
                     result = self.assert_matches_oracle(network, [-1], [(-1, 0)],
                                                         target_class=target)
-                    self.assertEqual(result["changed_count"], {4: 1, 6: 0, 8: None}[target])
-                    if target == 4:
-                        self.assertEqual(result["counterfactual_input"], [0])
+                    self.assertEqual(result["changed_count"], {4: None, 6: 0, 8: None}[target])
 
-    def test_threshold_targets_disable_earlier_active_outputs(self):
-        # All three outputs fire at (0, 0). To predict class 5, both earlier
-        # outputs must be disabled; to predict class 3, only the first must be.
+    def test_threshold_targets_must_fire_alone(self):
+        # All three outputs fire at (0, 0), where nn2 predicts 7. Output 5's score
+        # is always 0, so it always fires: only class 5 can fire alone, and only
+        # once both other outputs are disabled.
         network = {"W": [[[1, 0, 0], [0, 1, 0]]], "b": [[0, 0, 0]], "classes": [7, 3, 5]}
-        for target, expected in ((7, 0), (3, 1), (5, 2)):
+        for target, expected in ((7, None), (3, None), (5, 2)):
             with self.subTest(target=target):
                 result = self.assert_matches_oracle(network, [0, 0], [(-1, 0)] * 2,
                                                     target_class=target)
@@ -265,6 +277,11 @@ class IndividualCounterfactualTests(unittest.TestCase):
         with patch.object(explainer, "predict", return_value=3):
             with self.assertRaisesRegex(AssertionError, "requested target_class"):
                 explainer.solve(time_limit=300)
+        # The requested class reached only through a tie is not singled out.
+        tie = lambda x, weights=None, *, unique=False: None if unique else 5
+        with patch.object(explainer, "_predict", side_effect=tie):
+            with self.assertRaisesRegex(AssertionError, "single out"):
+                explainer.solve(time_limit=300)
 
     def test_random_multiclass_networks_match_exhaustive_oracle(self):
         rng = Random(2027)
@@ -278,7 +295,21 @@ class IndividualCounterfactualTests(unittest.TestCase):
                 with self.subTest(head=head, case=case):
                     self.assert_matches_oracle(network, x, domains)
 
-    def test_max_head_ties_go_to_the_first_class(self):
+    def test_weights_beyond_ternary_match_exhaustive_oracle(self):
+        """nn2's weight_bound=8 trains weights in -8..8; the explainer keeps them fixed."""
+        rng = Random(2035)
+        for classes, head in ((2, "threshold"), (3, "threshold"), (3, "max")):
+            for case in range(10):
+                inputs = rng.randint(1, 3)
+                network = random_network(rng, inputs, classes=classes, head=head,
+                                         weights=range(-8, 9))
+                domains = [tuple(sorted(rng.sample(range(-2, 3), rng.randint(1, 3))))
+                           for _ in range(inputs)]
+                x = [rng.choice(domain) for domain in domains]
+                with self.subTest(classes=classes, head=head, case=case):
+                    self.assert_matches_oracle(network, x, domains)
+
+    def test_max_head_ties_predict_the_first_class_but_are_not_counterfactuals(self):
         # Output scores are (x0, x1, 0).
         network = {"W": [[[1, 0, 0], [0, 1, 0]]], "b": [[0, 0, 0]],
                    "classes": [7, 3, 5], "head": "max"}
@@ -290,9 +321,10 @@ class IndividualCounterfactualTests(unittest.TestCase):
         result = explainer.solve(time_limit=300)
         self.assertEqual((result["counterfactual_input"], result["changed_count"]), ([0, 1], 2))
         self.assert_valid_flip(network, [1, 0], [(0, 1), (0, 1)], result)
-        # Tying an earlier class is enough: (-1, 0) predicts 3, and (0, 0) predicts 7.
+        # (-1, 0) ties 3 and 5, so nn2 predicts 3. (0, 0) predicts 7 only through a
+        # three-way tie, and no input singles out 7 or 5, so there is no counterfactual.
         result = self.explainer(network, [-1, 0], [(-1, 0), {0}]).solve(time_limit=300)
-        self.assertEqual((result["counterfactual_input"], result["counterfactual_prediction"]), ([0, 0], 7))
+        self.assertEqual((result["status"], result["counterfactual_input"]), ("Infeasible", None))
 
     def test_threshold_head_without_firing_output_predicts_the_first_class(self):
         # Output scores are (x - 1, -x - 1, -1).
@@ -427,7 +459,7 @@ class IndividualCounterfactualTests(unittest.TestCase):
         for domains in invalid_domains:
             with self.subTest(domains=domains), self.assertRaises(ValueError):
                 self.explainer(network, [0], domains)
-        for change in ({"W": [[[2]]]}, {"head": "max"}, {"low_activation": 1},
+        for change in ({"W": [[[0.5]]]}, {"W": [[[True]]]}, {"head": "max"}, {"low_activation": 1},
                        {"classes": [0, 0]}, {"input_decimals": 2}, {"n": [1, 2]}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.explainer(network | change, [0], [(0, 1)])
@@ -440,6 +472,10 @@ class IndividualCounterfactualTests(unittest.TestCase):
         network = {"W": [[[1], [1]]], "b": [[0]], "low_activation": -1}
         with self.assertRaises(ValueError):
             self.explainer(network, [0, 0], [(0, 1 << 52), (0, 1 << 52)])
+        # Large weights scale the scores as large inputs do.
+        self.explainer({"W": [[[1 << 22]]], "b": [[0]]}, [0], [(0, 1 << 30)])
+        with self.assertRaises(ValueError):
+            self.explainer({"W": [[[1 << 23]]], "b": [[0]]}, [0], [(0, 1 << 30)])
 
     def test_invalid_solver_parameters_and_prediction_input(self):
         explainer = self.explainer({"W": [[[1]]], "b": [[0]]}, [0], [(-1, 0)])

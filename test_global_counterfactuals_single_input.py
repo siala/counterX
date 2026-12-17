@@ -31,12 +31,12 @@ def reference_prediction(network, x, flat_weights=None):
     return network.get("classes", [0, 1])[int(values[0] == 1)]
 
 
-def exhaustive_minimum(network, x):
-    """Enumerate all ternary weights; return None if a flip is impossible."""
+def exhaustive_minimum(network, x, domain=(-1, 0, 1)):
+    """Enumerate all weights from domain; return None if a flip is impossible."""
     original = tuple(value for matrix in network["W"] for row in matrix for value in row)
     prediction = reference_prediction(network, x, original)
     costs = [sum(a != b for a, b in zip(original, candidate))
-             for candidate in product((-1, 0, 1), repeat=len(original))
+             for candidate in product(domain, repeat=len(original))
              if reference_prediction(network, x, candidate) != prediction]
     return min(costs, default=None)
 
@@ -59,9 +59,9 @@ class CounterfactualTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.path = Path(self.directory.name) / "solution.sol"
 
-    def explainer(self, network, x):
+    def explainer(self, network, x, **options):
         self.path.write_text(json.dumps(network))
-        return GlobalCounterfactualsSingleInput(self.path, x)
+        return GlobalCounterfactualsSingleInput(self.path, x, **options)
 
     def test_tiny_networks_match_exhaustive_minimum(self):
         cases = [
@@ -131,7 +131,7 @@ class CounterfactualTests(unittest.TestCase):
             with self.subTest(x=x), self.assertRaises(ValueError):
                 self.explainer(valid, x)
         variants = [
-            {"W": [[[2]]]}, {"W": [[[1, 0]]]}, {"b": [[0.5]]},
+            {"W": [[[2]]]}, {"W": [[[0.5]]]}, {"W": [[[1, 0]]]}, {"b": [[0.5]]},
             {"head": "max"}, {"low_activation": 1}, {"classes": [1, 1]},
             {"input_decimals": 2}, {"n": [1, 2]}, {"d": 2}, {"L": 2},
             # Only the individual explainer handles multiclass networks.
@@ -147,6 +147,58 @@ class CounterfactualTests(unittest.TestCase):
         for seed in (-1, 2**31, True, 0.5):
             with self.subTest(seed=seed), self.assertRaises(ValueError):
                 explainer.solve(seed=seed)
+
+    def test_weight_domain_bounds_the_search(self):
+        three = {"W": [[[1], [1], [1]]], "b": [[0]], "low_activation": -1}
+        cases = [
+            (three, [1, 1, 1], (-1, 0, 1), 2),
+            # A weight of -3 outweighs the other two inputs alone.
+            (three, [1, 1, 1], range(-3, 4), 1),
+            (three, [1, 1, 1], (-1, 1), 2),
+            # nn2's binary_weights=1 with weight_bound=2: a domain with a gap at 0.
+            ({"W": [[[2, -1]], [[1], [-2]]], "b": [[0, 1], [0]], "low_activation": -1},
+             [1], (-2, -1, 1, 2), 1),
+            # Original weights from nn2's weight_bound=3, beyond {-1, 0, 1}.
+            ({"W": [[[3], [-2]]], "b": [[1]], "low_activation": -1}, [1, 2], range(-3, 4), 1),
+        ]
+        for network, x, domain, expected in cases:
+            with self.subTest(network=network, domain=domain):
+                self.assertEqual(exhaustive_minimum(network, x, domain), expected)
+                result = self.explainer(network, x, weight_domain=domain).solve(time_limit=300)
+                self.assertEqual(result["status"], "Optimal")
+                self.assertEqual(result["changed_count"], expected)
+                self.assertEqual(result["counterfactual_prediction"],
+                                 reference_prediction(result["network"], x))
+                self.assertNotEqual(result["original_prediction"], result["counterfactual_prediction"])
+                for matrix in result["network"]["W"]:
+                    for row in matrix:
+                        for weight in row:
+                            self.assertIn(weight, domain)
+
+    def test_weight_domain_accepts_any_finite_integer_collection(self):
+        network = {"W": [[[1], [-1]]], "b": [[0]], "low_activation": -1}
+        for domain in ({-1, 1}, frozenset({-1, 0, 1}), [1, -1, 1], range(1, -2, -1), (-1, 1, 7)):
+            with self.subTest(domain=domain):
+                explainer = self.explainer(network, [1, 1], weight_domain=domain)
+                self.assertEqual(explainer.weight_domain, tuple(sorted(set(domain))))
+                result = explainer.solve(time_limit=300)
+                self.assertEqual(result["changed_count"], exhaustive_minimum(network, [1, 1], domain))
+
+    def test_invalid_weight_domain(self):
+        network = {"W": [[[1], [-1]]], "b": [[0]], "low_activation": -1}
+        for domain in (None, 3, (), [], "01", b"01", {1: 1, -1: 1}, (1, -1, 0.5),
+                       (1, -1, True), (1,), (0, 1), (-1, 1, 1 << 60)):
+            with self.subTest(domain=domain), self.assertRaises(ValueError):
+                self.explainer(network, [1, 1], weight_domain=domain)
+        # The ternary default rejects a weight_bound=2 network until its domain is given.
+        with self.assertRaisesRegex(ValueError, "lacks \\[2\\]"):
+            self.explainer({"W": [[[2]]], "b": [[0]]}, [1])
+        self.assertEqual(self.explainer({"W": [[[2]]], "b": [[0]]}, [1],
+                                        weight_domain=range(-2, 3)).original_prediction, 1)
+        # A larger weight magnitude enlarges the scores CP Optimizer must represent.
+        self.explainer({"W": [[[1]]], "b": [[0]]}, [1 << 30])
+        with self.assertRaisesRegex(ValueError, "exact integer range"):
+            self.explainer({"W": [[[1]]], "b": [[0]]}, [1 << 30], weight_domain=(1, 1 << 30))
 
     def test_supplied_anneal_example_has_exactly_one_edit(self):
         root = Path(__file__).resolve().parent

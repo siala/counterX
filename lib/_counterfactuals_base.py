@@ -1,6 +1,6 @@
 """Shared network validation, solver reporting, and counterfactual model helpers."""
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from copy import deepcopy
 import json
 from math import isfinite
@@ -9,8 +9,11 @@ from os import PathLike
 import sys
 from time import perf_counter
 
-from docplex.cp.expression import INT_MAX
+from docplex.cp.expression import INT_MAX, INT_MIN
 from docplex.cp.model import CpoModel
+
+# The saved network does not record nn2's weight domain, so ternary is the default.
+TERNARY_WEIGHTS = (-1, 0, 1)
 
 
 def _network_json(network):
@@ -101,8 +104,9 @@ class _CounterfactualBase:
             for row in matrix:
                 if not isinstance(row, list) or len(row) != len(biases):
                     raise ValueError(f"W[{layer}] must be source-by-destination")
-                if any(type(w) is not int or w not in (-1, 0, 1) for w in row):
-                    raise ValueError("All original weights must belong to {-1, 0, 1}")
+                # Any integer: nn2's weight_bound allows more than {-1, 0, 1}.
+                if any(type(w) is not int for w in row):
+                    raise ValueError("All original weights must be integers")
             if any(type(b) is not int for b in biases):
                 raise ValueError("All biases must be integers")
             self.n.append(len(biases))
@@ -132,8 +136,11 @@ class _CounterfactualBase:
             if name in self.original and self.original[name] != expected:
                 raise ValueError(f"Solution metadata {name!r} disagrees with W and b")
 
-    def _predict(self, X, weights=None):
-        """Evaluate X using Python integer arithmetic and fixed biases, decoding as nn2 does."""
+    def _predict(self, X, weights=None, *, unique=False):
+        """Evaluate X using Python integer arithmetic and fixed biases, decoding as nn2 does.
+
+        unique=True returns None, instead of nn2's tie-break, unless exactly one output fires.
+        """
         previous = X
         matrices = self.original_weights if weights is None else weights
         for layer, (matrix, biases) in enumerate(zip(matrices, self.biases), 1):
@@ -146,8 +153,11 @@ class _CounterfactualBase:
                 previous = [1 if score >= 0 else self.low_activation for score in scores]
         if len(previous) == 1:
             return self.classes[int(previous[0] == 1)]
+        active = [c for c, bit in zip(self.classes, previous) if bit == 1]
+        if unique and len(active) != 1:
+            return None
         # The first active output's class, or the first class when no output fires.
-        return next((c for c, bit in zip(self.classes, previous) if bit == 1), self.classes[0])
+        return (active or self.classes)[0]
 
     def _solve(self, time_limit, *, seed, execfile):
         """Solve with the model's tolerances and guard solution extraction."""
@@ -190,17 +200,46 @@ class _CounterfactualBase:
 
 
 class _WeightCounterfactualBase(_CounterfactualBase):
-    """One set of weight decisions, with a forward pass for each fixed input."""
+    """One set of weight decisions, with a forward pass for each fixed input.
+
+    Every weight takes a value from weight_domain, which must contain every
+    original weight. Biases stay fixed, so they need no domain.
+    """
+
+    def __init__(self, solution, X, verbosity=0, *, weight_domain=TERNARY_WEIGHTS):
+        super().__init__(solution, X, verbosity)
+        self.weight_domain = self._validated_weight_domain(weight_domain)
+
+    def _validated_weight_domain(self, weight_domain):
+        """Sorted distinct integers that a weight may take, including every original weight."""
+        if (isinstance(weight_domain, (str, bytes, Mapping))
+                or not isinstance(weight_domain, Collection) or len(weight_domain) == 0
+                or any(isinstance(w, bool) or not isinstance(w, Integral) for w in weight_domain)):
+            raise ValueError("weight_domain must be a nonempty finite collection of integers")
+        domain = tuple(sorted({int(w) for w in weight_domain}))
+        if domain[0] < INT_MIN or domain[-1] > INT_MAX:
+            raise ValueError("weight_domain exceeds CP Optimizer's exact integer range")
+        missing = {w for matrix in self.original_weights for row in matrix for w in row}
+        missing.difference_update(domain)
+        if missing:
+            raise ValueError(f"weight_domain must contain every original weight; "
+                             f"it lacks {sorted(missing)}")
+        return domain
 
     def _build_weight_constraints(self, inputs, *, name):
         """Build shared weight decisions and every forward pass, without an objective."""
         # All potential scores must fit CP Optimizer's exact integer range.
+        lower, upper = self.weight_domain[0], self.weight_domain[-1]
+        magnitude = max(abs(lower), abs(upper))
         input_bound = max(sum(abs(v) for v in x) for x in inputs)
         for layer, biases in enumerate(self.biases):
-            bound = input_bound if layer == 0 else self.n[layer]
+            bound = magnitude * (input_bound if layer == 0 else self.n[layer])
             if bound + max(abs(b) for b in biases) > INT_MAX:
-                raise ValueError("Inputs and biases exceed CP Optimizer's exact integer range")
+                raise ValueError("Inputs, weight_domain and biases exceed CP Optimizer's "
+                                 "exact integer range")
 
+        # A domain without gaps is an interval; otherwise its values are listed.
+        values = None if upper - lower + 1 == len(self.weight_domain) else list(self.weight_domain)
         self.model = CpoModel(name=name)
         self.weights, self.changed, self.activations = [], [], []
         for layer, matrix in enumerate(self.original_weights):
@@ -209,7 +248,9 @@ class _WeightCounterfactualBase(_CounterfactualBase):
                 weight_row, change_row = [], []
                 for destination, original_weight in enumerate(row):
                     suffix = f"{layer}_{source}_{destination}"
-                    weight = self.model.integer_var(-1, 1, name=f"w_{suffix}")
+                    weight = (self.model.integer_var(lower, upper, name=f"w_{suffix}")
+                              if values is None
+                              else self.model.integer_var(domain=values, name=f"w_{suffix}"))
                     changed = self.model.binary_var(name=f"changed_{suffix}")
                     self.model.add(changed == (weight != original_weight))
                     weight_row.append(weight)
@@ -260,8 +301,8 @@ class _WeightCounterfactualBase(_CounterfactualBase):
             for source, row in enumerate(matrix):
                 for destination, new_weight in enumerate(row):
                     old_weight = self.original_weights[layer][source][destination]
-                    if new_weight not in (-1, 0, 1):
-                        raise AssertionError("Solver returned a non-ternary weight")
+                    if new_weight not in self.weight_domain:
+                        raise AssertionError("Solver returned a weight outside weight_domain")
                     if old_weight != new_weight:
                         changes.append(dict(layer=layer, source=source, destination=destination,
                                             old=old_weight, new=new_weight))
@@ -275,8 +316,8 @@ class _WeightCounterfactualBase(_CounterfactualBase):
 class _GlobalCounterfactualBase(_WeightCounterfactualBase):
     """Shared validation and prediction for a nonempty batch of fixed inputs."""
 
-    def __init__(self, solution, X, *, verbosity=0):
-        super().__init__(solution, X, verbosity)
+    def __init__(self, solution, X, *, weight_domain=TERNARY_WEIGHTS, verbosity=0):
+        super().__init__(solution, X, verbosity, weight_domain=weight_domain)
         self.original_predictions = self.predict()
 
     def _validated_input(self, X):

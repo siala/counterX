@@ -10,12 +10,13 @@ Usage:
 
 This implements Section 3 of Paper/paper/paper.tex using DOcplex CP / CP Optimizer.
 The inputs, architecture, and biases stay fixed. All inputs share one set of
-ternary weights. The objective counts flipped predictions, not changed weights.
+weights, each from weight_domain (default (-1, 0, 1)). The objective counts
+flipped predictions, not changed weights.
 """
 
 from numbers import Integral
 
-from ._counterfactuals_base import _GlobalCounterfactualBase
+from ._counterfactuals_base import TERNARY_WEIGHTS, _GlobalCounterfactualBase
 
 
 class GlobalCounterfactualsBudgeted(_GlobalCounterfactualBase):
@@ -30,13 +31,16 @@ class GlobalCounterfactualsBudgeted(_GlobalCounterfactualBase):
 
     k must be an integer from zero through the number of weight entries.
     Set exact=True to require exactly k changed entries instead of at most k.
+    weight_domain lists the integers each weight may take, as for
+    GlobalCounterfactualsSingleInput (default (-1, 0, 1)).
     There is no secondary objective minimizing changes among equally good
     networks. Inputs outside X are unconstrained. verbosity=1 prints the solver
     search log; the default verbosity=0 is quiet.
     """
 
-    def __init__(self, solution, X, k, *, exact=False, verbosity=0):
-        super().__init__(solution, X, verbosity=verbosity)
+    def __init__(self, solution, X, k, *, exact=False, weight_domain=TERNARY_WEIGHTS,
+                 verbosity=0):
+        super().__init__(solution, X, weight_domain=weight_domain, verbosity=verbosity)
         weight_count = sum(len(row) for matrix in self.original_weights for row in matrix)
         if isinstance(k, bool) or not isinstance(k, Integral) or not 0 <= k <= weight_count:
             raise ValueError(f"k must be an integer in [0, {weight_count}]")

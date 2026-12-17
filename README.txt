@@ -167,6 +167,14 @@ The single-input global variant minimizes weight changes for one prediction;
 the multiple-input variant minimizes shared weight changes that flip every
 supplied prediction; the budgeted variant maximizes flips under a fixed weight
 budget. Shared implementation helpers live in lib/_counterfactuals_base.py.
+
+The network's weights may be any integers, and its biases always stay fixed.
+The three global variants choose each weight from weight_domain, which must
+contain every original weight. nn2 does not save the domain it trained with,
+so the default is ternary, (-1, 0, 1). Pass nn2's domain to match training:
+(-1, 1) for binary_weights=1, range(-R, R + 1) for weight_bound=R, and
+[w for w in range(-R, R + 1) if w] for both, e.g.
+GlobalCounterfactualsSingleInput(network, x, weight_domain=(-1, 1)).
 Every class takes the network as an object: a trained nn2 network
 (classifier.network_) or its JSON data as a dict, as in the examples below.
 A .sol path is accepted too, but nothing requires a file, and the explainers
@@ -234,7 +242,11 @@ and fixed-point input_decimals networks are not supported.
 
 Set target_class to a class label to request that prediction instead of any
 flip. If the input already has the target prediction, zero changes are optimal.
-Omitting target_class keeps the original prediction-flip behavior.
+Omitting target_class keeps the original prediction-flip behavior. With a
+multiclass network, both modes require the counterfactual to single out its
+class: only its output fires (with the max head, its score is strictly the
+largest). A tie, or no output firing, does not count, even though nn2's predict
+then returns the first tied class or the first class.
 
 Results include original_input, counterfactual_input, both predictions,
 changed_count, and changes with zero-based feature indices and old/new values.

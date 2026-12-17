@@ -7,6 +7,7 @@ from copy import deepcopy
 from itertools import product
 import json
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -15,15 +16,15 @@ from unittest.mock import MagicMock, Mock, patch
 import numpy as np
 
 from lib.global_counterfactuals_budgeted import GlobalCounterfactualsBudgeted
-from test_global_counterfactuals_multiple_inputs import reference_predictions
+from test_global_counterfactuals_multiple_inputs import random_network, reference_predictions
 
 
-def exhaustive_maximum(network, inputs, k, *, exact=False):
-    """Enumerate actual ternary weights, applying the budget before evaluating rows."""
+def exhaustive_maximum(network, inputs, k, *, exact=False, domain=(-1, 0, 1)):
+    """Enumerate actual weights from domain, applying the budget before evaluating rows."""
     original = tuple(w for matrix in network["W"] for row in matrix for w in row)
     predictions = reference_predictions(network, inputs)
     maximum = 0
-    for candidate in product((-1, 0, 1), repeat=len(original)):
+    for candidate in product(domain, repeat=len(original)):
         changes = sum(old != new for old, new in zip(original, candidate))
         within_budget = changes == k if exact else changes <= k
         if not within_budget:
@@ -35,7 +36,8 @@ def exhaustive_maximum(network, inputs, k, *, exact=False):
 
 
 class BudgetedGlobalCounterfactualTests(unittest.TestCase):
-    def assert_valid_result(self, network, inputs, result, k, *, exact=False):
+    def assert_valid_result(self, network, inputs, result, k, *, exact=False,
+                            domain=(-1, 0, 1)):
         candidate = result["network"]
         original = reference_predictions(network, inputs)
         predictions = reference_predictions(candidate, inputs)
@@ -52,7 +54,7 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
         for layer, matrix in enumerate(candidate["W"]):
             for source, row in enumerate(matrix):
                 for destination, weight in enumerate(row):
-                    self.assertIn(weight, (-1, 0, 1))
+                    self.assertIn(weight, domain)
                     old = network["W"][layer][source][destination]
                     if old != weight:
                         changes.append(dict(layer=layer, source=source, destination=destination,
@@ -152,6 +154,43 @@ class BudgetedGlobalCounterfactualTests(unittest.TestCase):
                     self.assertEqual(network, before_network)
                     self.assertEqual(inputs, before_inputs)
                     self.assertEqual(explainer.original, before_network)
+
+    def test_weight_domain_limits_flips(self):
+        # Only w = [0, 1] flips both rows; without 0 one flip is the most.
+        network = {"W": [[[-1], [-1]]], "b": [[-1]], "low_activation": -1}
+        inputs = [[-1, 0], [-1, 1]]
+        for domain, expected in (((-1, 0, 1), 2), ((-1, 1), 1), (range(-2, 3), 2)):
+            with self.subTest(domain=domain):
+                self.assertEqual(exhaustive_maximum(network, inputs, 2, domain=domain), expected)
+                result = GlobalCounterfactualsBudgeted(network, inputs, 2,
+                                                       weight_domain=domain).solve(10)
+                self.assertEqual(result["status"], "Optimal")
+                self.assertEqual(result["flipped_count"], expected)
+                self.assert_valid_result(network, inputs, result, 2, domain=domain)
+        with self.assertRaisesRegex(ValueError, "weight_domain"):
+            GlobalCounterfactualsBudgeted(network, inputs, 2, weight_domain=(0, 1))
+
+    def test_random_networks_match_exhaustive_maximum_for_each_weight_domain(self):
+        rng = Random(2033)
+        for domain in ((-1, 1), (-2, -1, 1, 2), range(-2, 3)):
+            for case in range(6):
+                width = rng.randint(1, 2)
+                network = random_network(rng, width, domain)
+                inputs = [[rng.randint(-2, 2) for _ in range(width)]
+                          for _ in range(rng.randint(1, 3))]
+                for k, exact in product((0, 1, 2), (False, True)):
+                    total_weights = sum(len(row) for matrix in network["W"] for row in matrix)
+                    if k > total_weights:
+                        continue
+                    with self.subTest(domain=domain, case=case, k=k, exact=exact):
+                        result = GlobalCounterfactualsBudgeted(
+                            network, inputs, k, exact=exact, weight_domain=domain).solve(10)
+                        expected = exhaustive_maximum(network, inputs, k, exact=exact,
+                                                      domain=domain)
+                        self.assertEqual(result["status"], "Optimal")
+                        self.assertEqual(result["flipped_count"], expected)
+                        self.assert_valid_result(network, inputs, result, k, exact=exact,
+                                                 domain=domain)
 
     def test_solution_paths_mappings_and_network_objects(self):
         network = {"L": 0, "d": 1, "n": [1, 1], "W": [[[1]]], "b": [[0]],

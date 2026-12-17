@@ -8,12 +8,13 @@ Usage:
     modified_network = result["network"]
 
 This implements Section 2 of Paper/paper/paper.tex using DOcplex CP / CP Optimizer.
-All input rows, biases, and the architecture stay fixed. A single set of ternary
-weights must flip every row's original prediction, and each modified weight
-costs one. Inputs outside the supplied batch are unconstrained.
+All input rows, biases, and the architecture stay fixed. A single set of
+weights, each from weight_domain (default (-1, 0, 1)), must flip every row's
+original prediction, and each modified weight costs one. Inputs outside the
+supplied batch are unconstrained.
 """
 
-from ._counterfactuals_base import _GlobalCounterfactualBase
+from ._counterfactuals_base import TERNARY_WEIGHTS, _GlobalCounterfactualBase
 
 
 class GlobalCounterfactualsMultipleInputs(_GlobalCounterfactualBase):
@@ -27,11 +28,13 @@ class GlobalCounterfactualsMultipleInputs(_GlobalCounterfactualBase):
     Both saved activation conventions (low_activation=-1 or 0) and arbitrary
     pairs of integer class labels are respected. Weights and change indicators
     are shared across inputs; activations are indexed by input, layer, neuron.
+    weight_domain lists the integers each weight may take, as for
+    GlobalCounterfactualsSingleInput (default (-1, 0, 1)).
     verbosity=1 prints CP Optimizer's search log during solve (default 0: quiet).
     """
 
-    def __init__(self, solution, X, *, verbosity=0):
-        super().__init__(solution, X, verbosity=verbosity)
+    def __init__(self, solution, X, *, weight_domain=TERNARY_WEIGHTS, verbosity=0):
+        super().__init__(solution, X, weight_domain=weight_domain, verbosity=verbosity)
         self._build_weight_model(self.X, self.original_predictions,
                                  name="global_counterfactuals_multiple_inputs")
 
