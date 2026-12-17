@@ -55,6 +55,9 @@ def read_network(solution):
 class _CounterfactualBase:
     """Shared saved-network semantics and solver reporting for the explainers."""
 
+    # Whether the explainer accepts nn2 multiclass networks (one output per class).
+    _multiclass = False
+
     def __init__(self, solution, X, verbosity=0):
         if (isinstance(verbosity, bool) or not isinstance(verbosity, Integral)
                 or verbosity not in (0, 1)):
@@ -103,16 +106,26 @@ class _CounterfactualBase:
             if any(type(b) is not int for b in biases):
                 raise ValueError("All biases must be integers")
             self.n.append(len(biases))
-        if self.n[-1] != 1 or self.original.get("head", "threshold") != "threshold":
+        # As in nn2: two classes use one threshold output; three or more use one output
+        # per class, read by the 'threshold' head (score >= 0) or the 'max' head.
+        self.head = self.original.get("head", "threshold")
+        if self.n[-1] == 1 and self.head == "threshold":
+            classes = 2
+        elif self._multiclass and self.n[-1] >= 3 and self.head in ("threshold", "max"):
+            classes = self.n[-1]
+        elif self._multiclass:
+            raise ValueError("Use one threshold output for two classes, or one 'threshold' "
+                             "or 'max' output per class for three or more")
+        else:
             raise ValueError("Only single-output binary threshold networks are supported")
         self.low_activation = self.original.get("low_activation", 0)
         if type(self.low_activation) is not int or self.low_activation not in (-1, 0):
             raise ValueError("low_activation must be -1 or 0")
-        self.classes = self.original.get("classes", [0, 1])
-        if (not isinstance(self.classes, list) or len(self.classes) != 2
+        self.classes = self.original.get("classes", [0, 1] if classes == 2 else None)
+        if (not isinstance(self.classes, list) or len(self.classes) != classes
                 or any(type(c) is not int for c in self.classes)
-                or self.classes[0] == self.classes[1]):
-            raise ValueError("classes must contain two distinct integer labels")
+                or len(set(self.classes)) != classes):
+            raise ValueError(f"classes must contain {classes} distinct integer labels")
         if self.original.get("input_decimals") is not None:
             raise ValueError("Fixed-point input_decimals networks are not supported")
         for name, expected in (("n", self.n), ("d", self.n[0]), ("L", len(self.n) - 2)):
@@ -120,15 +133,21 @@ class _CounterfactualBase:
                 raise ValueError(f"Solution metadata {name!r} disagrees with W and b")
 
     def _predict(self, X, weights=None):
-        """Evaluate X using Python integer arithmetic and fixed biases."""
+        """Evaluate X using Python integer arithmetic and fixed biases, decoding as nn2 does."""
         previous = X
-        for matrix, biases in zip(self.original_weights if weights is None else weights, self.biases):
-            previous = [
-                1 if sum(matrix[k][j] * value for k, value in enumerate(previous)) + bias >= 0
-                else self.low_activation
-                for j, bias in enumerate(biases)
-            ]
-        return self.classes[int(previous[0] == 1)]
+        matrices = self.original_weights if weights is None else weights
+        for layer, (matrix, biases) in enumerate(zip(matrices, self.biases), 1):
+            scores = [sum(matrix[k][j] * value for k, value in enumerate(previous)) + bias
+                      for j, bias in enumerate(biases)]
+            if layer == len(self.biases) and self.head == "max":
+                top = max(scores)
+                previous = [1 if score == top else 0 for score in scores]
+            else:
+                previous = [1 if score >= 0 else self.low_activation for score in scores]
+        if len(previous) == 1:
+            return self.classes[int(previous[0] == 1)]
+        # The first active output's class, or the first class when no output fires.
+        return next((c for c, bit in zip(self.classes, previous) if bit == 1), self.classes[0])
 
     def _solve(self, time_limit, *, seed, execfile):
         """Solve with the model's tolerances and guard solution extraction."""
@@ -141,6 +160,8 @@ class _CounterfactualBase:
                        RandomSeed=int(seed), LogVerbosity="Normal" if self.verbosity else "Quiet")
         if self.verbosity:
             options["log_output"] = sys.stdout  # the current stream, even when redirected
+        else:
+            options["WarningLevel"] = 0  # e.g. "the model is infeasible" from presolve
         if execfile is not None:
             options["execfile"] = str(execfile)
         started = perf_counter()

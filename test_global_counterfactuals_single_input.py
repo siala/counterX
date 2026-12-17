@@ -134,6 +134,8 @@ class CounterfactualTests(unittest.TestCase):
             {"W": [[[2]]]}, {"W": [[[1, 0]]]}, {"b": [[0.5]]},
             {"head": "max"}, {"low_activation": 1}, {"classes": [1, 1]},
             {"input_decimals": 2}, {"n": [1, 2]}, {"d": 2}, {"L": 2},
+            # Only the individual explainer handles multiclass networks.
+            {"W": [[[1, 0, -1]]], "b": [[0, 0, 0]], "classes": [0, 1, 2], "head": "max"},
         ]
         for changes in variants:
             with self.subTest(changes=changes), self.assertRaises(ValueError):

@@ -45,9 +45,10 @@ Four methods use the same sample:
 --instance and --seed, or else from the key's "instance" and "seed"; nn2 rejects
 a value given both ways. examples/to_counterX/keys/ holds the settings shared by
 every dataset, in one key, default.key, with neither field, and
-examples/to_counterX/instances.txt lists the datasets of data/streed. Run one
+examples/to_counterX/instances.txt lists the datasets of data/streed-cleaned,
+where each two-valued attribute is one column (see its README.txt). Run one
 dataset from the project root:
-.venv/bin/python -B examples/to_counterX/full_pipeline.py --key examples/to_counterX/keys/default.key --instance data/streed/anneal.csv --seed 2027
+.venv/bin/python -B examples/to_counterX/full_pipeline.py --key examples/to_counterX/keys/default.key --instance data/streed-cleaned/anneal.csv --seed 2027
 --instance is relative to the current folder. The seed drives the train/test
 split, training, the sampled examples and the counterfactual solvers.
 
@@ -172,7 +173,7 @@ A .sol path is accepted too, but nothing requires a file, and the explainers
 never write one. Import the classes from the project root. counterX's lib shares its package
 name with nn2's lib, which is how full_pipeline.py uses both.
 
-Budgeted global counterfactuals (Paper/paper.tex, Section 3)
+Budgeted global counterfactuals (Paper/paper/paper.tex, Section 3)
 
 from lib.global_counterfactuals_budgeted import GlobalCounterfactualsBudgeted
 
@@ -207,7 +208,7 @@ are None. A valid zero-flip result returns a network and an empty index list.
 Results also include weight_budget, exact_budget, timing, solver statistics,
 and search/stop status, as with the other explainers.
 
-Individual counterfactuals (Paper/paper.tex, Section 4)
+Individual counterfactuals (Paper/paper/paper.tex, Section 4)
 
 from lib.individual_counterfactuals import IndividualCounterfactuals
 
@@ -231,13 +232,17 @@ Supply one finite integer domain per feature, containing its original value:
 allows 0, 1, and 2. Unit-step ranges are stored compactly. Continuous values
 and fixed-point input_decimals networks are not supported.
 
+Set target_class to a class label to request that prediction instead of any
+flip. If the input already has the target prediction, zero changes are optimal.
+Omitting target_class keeps the original prediction-flip behavior.
+
 Results include original_input, counterfactual_input, both predictions,
 changed_count, and changes with zero-based feature indices and old/new values.
 They also include the solver version, objective bound, timing, memory, and
 search/stop status. Optimal certifies optimality within CP Optimizer's default
 tolerances; for integer change counts, a tolerance below one implies an exact minimum.
 Feasible returns a valid incumbent without that guarantee. Infeasible means
-no flip exists within the supplied domains. An interrupted search with no
+no flip (or requested target) exists within the supplied domains. An interrupted search with no
 solution is not an infeasibility proof. Counterfactual fields are None when
 no solution is available.
 

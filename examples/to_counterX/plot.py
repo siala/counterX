@@ -1,13 +1,14 @@
-"""Summarise counterfactual statistics in four PDF pages, one table per method.
+"""Summarise counterfactual statistics in eight PDF pages: per method, its problem, then its table.
 
 Usage: python plot.py [folder]   (folder defaults to OUT_FOLDER below)
 Writes the tables to PDFs/results_<month>_<day>_<hour>_<minute>_<second>.pdf next to this script
 and opens it in Adobe Acrobat, or the default PDF viewer if Acrobat is unavailable.
-Pages: individual, global (single input), global multi-input, and budgeted global.
+Methods: individual, global (single input), global multi-input, and budgeted global.
+Each table follows a page giving its problem's input, output and formal definition.
 One row per .stats file, i.e. per run.sh run: dataset, key and seed. The first two pages report mean solver seconds, mean changed
 features/weights overall and by true class, and solver status counts. Change means
 include solved examples only, including feasible results without proved optimality.
-The individual page splits the inputs by status: optimal, feasible (a counterfactual
+Both split the inputs by status: optimal, feasible (a counterfactual
 found but not proved optimal), infeasible, and unknown.
 The third reports one shared solve over all sampled inputs, with one shared weight
 change count and no per-class averages. The fourth maximizes the number of flipped
@@ -43,6 +44,51 @@ import pandas as pd
 
 
 DATASET_SIZE = re.compile(r"C Number of (training examples|test examples|features): (\d+)")
+
+# Each method's problem, shown on the page before its table: input, output, formal
+# definition, and how the pipeline solves it. Notation follows Paper/paper/paper.tex.
+PROBLEMS = {
+    "Ind": (r"network $f_W$ (fixed), input $x \in \mathbb{Z}^n$, allowed values $D_i$ of each feature $i$",
+            r"input $x'$ with a different prediction, changing the fewest features",
+            r"$\min_{x' \in D_1 \times \cdots \times D_n}\ |\{\,i : x'_i \neq x_i\,\}|"
+            r"\quad \mathrm{s.t.} \quad f_W(x') \neq f_W(x)$",
+            "One solve per sampled input. Binary features may take either value; "
+            "other features, any value seen in the dataset."),
+    "Glob": (r"network $f_W$, input $x$ (fixed)",
+             r"weights $W'$ that change the prediction for $x$, changing the fewest weights",
+             r"$\min_{W' \in \{-1,0,1\}^N}\ \|W' - W\|_0"
+             r"\quad \mathrm{s.t.} \quad f_{W'}(x) \neq f_W(x)$",
+             "One solve per sampled input."),
+    "Multi": (r"network $f_W$, inputs $x^{(1)}, \ldots, x^{(m)}$ (fixed)",
+              r"one set of weights $W'$ that changes every input's prediction, changing the fewest weights",
+              r"$\min_{W' \in \{-1,0,1\}^N}\ \|W' - W\|_0"
+              r"\quad \mathrm{s.t.} \quad f_{W'}(x^{(r)}) \neq f_W(x^{(r)}),\ r = 1, \ldots, m$",
+              "One solve for all sampled inputs together."),
+    "Budget": (r"network $f_W$, inputs $x^{(1)}, \ldots, x^{(m)}$ (fixed), weight budget $K$",
+               r"one set of weights $W'$, changing at most $K$ weights, that changes the most predictions",
+               r"$\max_{W' \in \{-1,0,1\}^N}\ |\{\,r : f_{W'}(x^{(r)}) \neq f_W(x^{(r)})\,\}|"
+               r"\quad \mathrm{s.t.} \quad \|W' - W\|_0 \leq K$",
+               r"One solve for all sampled inputs together. In exact mode, $\|W' - W\|_0 = K$."),
+}
+NOTATION = (r"$f_W$: the trained network, with weights $W \in \{-1,0,1\}^N$ ($N$ = network weights); "
+            r"biases and architecture stay fixed.    $\|W' - W\|_0$: the number of changed weights.")
+
+
+def problem_page(title, short, size):
+    """A page giving a method's problem: input, output and formal definition."""
+    given, wanted, definition, how = PROBLEMS[short]
+    fig = plt.figure(figsize=size)
+    inches = size[1]
+    fig.suptitle(title, fontsize=14, y=0.97)
+    top = 1 - 1.4 / inches
+    for row, (label, text, fontsize) in enumerate((("Input", given, 13), ("Output", wanted, 13),
+                                                   ("Definition", definition, 15))):
+        y = top - 0.8 * row / inches
+        fig.text(0.1, y, label, fontsize=13, weight="bold", va="center")
+        fig.text(0.2, y, text, fontsize=fontsize, va="center")
+    fig.text(0.2, top - 2.6 / inches, how, fontsize=11, va="center")
+    fig.text(0.5, 0.03, NOTATION, ha="center", fontsize=9)
+    return fig
 
 
 def read_stats(path):
@@ -191,8 +237,12 @@ def write_report(folder, pdf):
                      "Multi": "Multi inputs", "Budget": "Budget inputs"}
     labels = [dataset_label(name, *sizes) for name, sizes in
               zip(table.index, table.reindex(columns=["instances", "features"]).itertuples(index=False))]
+    size = (16, max(6, 0.3 * len(table) + 1.5))
     with PdfPages(pdf) as report:
         for title, short, note in pages:
+            fig = problem_page(title, short, size)
+            report.savefig(fig)
+            plt.close(fig)
             title += inputs_label(table, short, inputs_column[short])
             if short == "Multi":
                 columns = [f"Multi {name}" for name in
@@ -209,12 +259,10 @@ def write_report(folder, pdf):
             else:
                 classes = sorted(int(c.split(" time c")[1]) for c in table.columns
                                  if c.startswith(f"{short} time c"))
-                # The individual page splits solved inputs into proved optimal and only feasible,
-                # so its four status columns add up to the inputs given in the title.
+                # Solved inputs split into proved optimal and only feasible, so the four
+                # status columns add up to the inputs given in the title.
                 statuses = (("optimal", "Optimal"), ("feasible", "Feasible\n(not proved\noptimal)"),
                             ("infeasible", "Infeasible"), ("unknown", "Unknown"))
-                if short != "Ind":
-                    statuses = tuple(status for status in statuses if status[0] != "feasible")
                 columns = ([f"{short} time c{c}" for c in classes]
                            + [f"{short} time"]
                            + [f"{short} mean changes c{c}" for c in classes]
@@ -229,7 +277,7 @@ def write_report(folder, pdf):
             columns = ["network weights"] + columns
             headers = ["Network\nweights"] + headers
             subset = table.reindex(columns=columns)
-            fig, ax = plt.subplots(figsize=(16, max(6, 0.3 * len(table) + 1.5)))
+            fig, ax = plt.subplots(figsize=size)
             fig.subplots_adjust(left=0.02, right=0.98, top=0.82, bottom=0.08)
             fig.suptitle(title, fontsize=14, y=0.97)
             fig.text(0.5, 0.91, f"{folder.name} | {note}", ha="center", fontsize=9)

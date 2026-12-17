@@ -8,7 +8,7 @@ Usage:
     modified_network = result["network"]
     flipped_rows = result["flipped_indices"]
 
-This implements Section 3 of Paper/paper.tex using DOcplex CP / CP Optimizer.
+This implements Section 3 of Paper/paper/paper.tex using DOcplex CP / CP Optimizer.
 The inputs, architecture, and biases stay fixed. All inputs share one set of
 ternary weights. The objective counts flipped predictions, not changed weights.
 """

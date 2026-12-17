@@ -1,0 +1,252 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,tabularx}
+\usepackage{enumitem}
+\usepackage{needspace}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setlist[itemize]{leftmargin=*,itemsep=3pt,topsep=3pt}
+\newcommand{\F}{\mathbf{F}}
+\newcommand{\Dom}{\mathcal{D}}
+\newcommand{\Act}{\mathcal{A}}
+
+\title{\vspace{-1.5em}Taxonomy of Constraints}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-2.5em}
+
+\section{Theory}
+\subsection{Scope and notation}
+Let $\F=(F_1,\ldots,F_d)$ be the factual feature vector and let
+$\F'=(F'_1,\ldots,F'_d)$ be a candidate counterfactual. The trained classifier
+$N$ remains fixed, including its weights $W$ and biases. The baseline task is
+to change the prediction while minimizing the number of modified features.
+We consider two families of restrictions:
+\emph{domain constraints}, which describe admissible feature assignments,
+and \emph{intervention constraints}, which describe permitted changes.
+
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{@{}lXX@{}}
+\toprule
+ & \textbf{Domain constraints} & \textbf{Intervention constraints}\\
+\midrule
+Question & Is this a valid instance? & Is this an allowed change?\\
+Notation & $\Dom(\F')$ & $\Act(\F,\F';u)$\\
+Reference & Application semantics & Factual instance and request $u$\\
+Example & A total equals the sum of its parts & A specified feature stays fixed\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+This is a taxonomy by \emph{semantic role}. The source of a rule (for example,
+a user or domain expert) and the number of features it mentions are separate
+properties.
+
+\textbf{Relation to prior work.} This taxonomy synthesizes existing ideas.
+GeCo separates plausible states from feasible
+transitions~\cite[Sec.~2, Eq.~(1)]{schleich2021}. Mahajan et al.\ distinguish
+global feasibility from user-specific local
+feasibility~\cite{mahajan2020}, a related distinction. MACE encodes classifiers
+and additional restrictions in SMT~\cite{karimi2020}. Any contribution of
+our CP formulation must be established through comparison with prior methods.
+
+\subsection{Family I: domain constraints}
+Domain constraints specify which records are admissible in the chosen
+application, independently of the particular counterfactual request.
+The main interest here is a relation between two or more features.
+
+\begin{itemize}
+  \item \textbf{Logical compatibility.} Certain feature values require or
+  exclude other values. A schematic Boolean example is
+  \[
+    F'_i=1 \;\Longrightarrow\; F'_j=0.
+  \]
+  \item \textbf{Arithmetic or functional consistency.} Features representing
+  related measurements or derived quantities must agree:
+  \[
+    F'_i=g(F'_{j_1},\ldots,F'_{j_k}).
+  \]
+  The function $g$ is part of the domain specification. Measurements may
+  require an explicit tolerance.
+
+  \item \textbf{Representation consistency.} An encoded categorical feature
+  must describe exactly one category. This restricts the encoding rather than
+  adding a semantic feature. For one-hot indicators $z'_1,\ldots,z'_k$,
+  \[
+    \sum_{j=1}^{k}z'_j=1,\qquad z'_j\in\{0,1\}.
+  \]
+\end{itemize}
+
+Feature types and individual ranges are unary domain restrictions. They are
+useful, but do not by themselves establish dependencies between features.
+An observed correlation should not automatically become a hard constraint;
+its validity beyond the observed records requires justification.
+
+\subsection{Family II: intervention constraints}
+Intervention constraints specify the changes permitted for the factual
+instance $\F$ and the current request or context $u$. They express
+actionability, preferences, or available resources.
+
+\begin{itemize}
+  \item \textbf{Immutability and direction.} A feature may be fixed, may only
+  increase, or may change by a bounded amount:
+  \[
+    F'_i=F_i,\qquad F'_j\geq F_j,\qquad
+    |F'_k-F_k|\leq\Delta_k.
+  \]
+  These are alternative forms of restrictions, selected as appropriate.
+
+  \item \textbf{Budgets and conservation.} A request can limit the total cost
+  of changes or preserve an original resource total:
+  \[
+    \sum_i c_i|F'_i-F_i|\leq B_u,
+    \qquad
+    F'_i+F'_j=F_i+F_j,
+  \]
+  where $c_i\geq0$ are specified costs. Conservation is an assumption about
+  the allowed intervention, rather than a universal property of all records.
+
+  \item \textbf{Coupled changes.} The permitted change to one feature can
+  depend on another change. A generic form is
+  \[
+    F'_i>F_i
+    \;\Longrightarrow\;
+    F'_j\geq F_j+\Delta_{ij}.
+  \]
+  The relevant feature domains must have defined orders, and the required
+  increment $\Delta_{ij}$ is part of the intervention specification.
+\end{itemize}
+
+\subsection{The boundary between the families}
+Domain constraints describe admissible states; intervention constraints
+describe admissible changes. Both can relate several features. An
+intervention constraint can also mention only $\F'$, without explicitly
+referring to $\F$. After substituting the fixed factual values, every
+intervention rule is a formula over $\F'$. Syntax alone therefore does not
+determine its family.
+
+Useful additional annotations are \emph{unary versus cross-feature},
+\emph{hard versus soft}, and \emph{provenance} (definition, physical law,
+expert judgment, empirical pattern, or user preference). A logical dependency
+alone does not establish a causal relationship.
+
+\Needspace{17\baselineskip}
+\subsection{General CP formulation}
+Both families can be integrated with the individual-counterfactual model,
+independently of any particular dataset. Let $D_i$ be the finite domain of feature $i$ and
+$\mathcal{Y}_{\mathrm{target}}$ the allowed target classes, excluding $N(\F)$:
+\begin{align}
+  \min_{\F',\,b}\quad & \sum_{i=1}^{d} b_i \label{eq:objective}\\
+  \text{subject to}\quad
+    & F'_i\in D_i,\quad b_i\in\{0,1\}, \nonumber\\
+    & b_i=1 \;\Longleftrightarrow\; F'_i\neq F_i
+      && (i=1,\ldots,d), \nonumber\\
+    & N(\F')\in\mathcal{Y}_{\mathrm{target}}, \nonumber\\
+    & \Dom(\F'),\qquad \Act(\F,\F';u). \nonumber
+\end{align}
+The network's forward-pass constraints, the prediction requirement, and the
+minimum-change objective are the baseline model. The two families restrict
+its feasible counterfactuals. A proved optimum gives minimum cardinality;
+a feasible solution found under a time limit need not be minimum.
+Infeasibility means that no candidate satisfies the complete combination of
+domains, target prediction, and supplied restrictions.
+
+The formulation treats the supplied rules as hard constraints. Soft
+preferences would need a separate penalty and an explicit priority relative
+to~\eqref{eq:objective}. For each experimental rule, record its family,
+formula, source, applicable context, and any tolerance or exceptions.
+
+\section{Examples}
+The following applications instantiate the theory above. Their feature
+meanings and restrictions are specific to their respective domains.
+
+\subsection{Degree and age: state versus transition}
+A rule about the admissible age of a degree holder is a domain constraint:
+\[
+  F'_{\mathrm{degree}}=\text{master's}
+  \;\Longrightarrow\;
+  F'_{\mathrm{age}}\in A_{\mathrm{master}}.
+\]
+Here $A_{\mathrm{master}}$ must be a justified admissible set for the
+application. No universal numerical age cutoff is assumed.
+
+A rule about the time needed to obtain a new degree is an intervention
+constraint:
+\[
+  F'_{\mathrm{education}}>F_{\mathrm{education}}
+  \;\Longrightarrow\;
+  F'_{\mathrm{age}}\geq F_{\mathrm{age}}+\tau.
+\]
+Education is assumed to have a defined order, and $\tau$ is a justified
+duration for the specified upgrade. This illustrates the transition-rule
+structure used in GeCo~\cite{schleich2021}. Both rules relate features,
+but they serve different roles.
+
+\subsection{Related measurements: a domain constraint}
+Pelvic incidence is the sum of pelvic tilt and sacral slope~\cite{lehuec2011}:
+\[
+  F'_{\mathrm{pelvic\ incidence}}
+  =F'_{\mathrm{pelvic\ tilt}}+F'_{\mathrm{sacral\ slope}}.
+\]
+This geometric identity constrains admissible feature assignments.
+Published measurements may require a rounding tolerance; this must be
+specified when using the identity as a hard constraint.
+
+\subsection{Balance Scale: an intervention constraint}
+Write $F_1$ for the left load, $F_2$ for the left distance, $F_3$ for the right
+load, and $F_4$ for the right distance. The scenario \emph{move the loads
+without changing their amounts} gives
+\begin{equation}
+  F'_1=F_1,\qquad F'_3=F_3,\qquad
+  F'_2,F'_4\in\{1,\ldots,5\}.
+  \label{eq:positions}
+\end{equation}
+These are intervention restrictions. They do not impose a dependency between
+the two movable positions. The UCI dataset contains all $5^4=625$ input
+combinations~\cite{siegler1976}; it supplies no additional cross-feature
+restriction on admissible inputs. Comparing $F_1F_2$ with $F_3F_4$ determines
+the original label, so that comparison is a classification rule, not a
+separate input-validity constraint.
+
+\begin{thebibliography}{9}
+\small
+\bibitem{karimi2020}
+A.-H. Karimi, G. Barthe, B. Balle, and I. Valera.
+\emph{Model-Agnostic Counterfactual Explanations for Consequential Decisions}.
+AISTATS, PMLR 108:895--905, 2020.
+\url{https://proceedings.mlr.press/v108/karimi20a.html}.
+
+\bibitem{schleich2021}
+M. Schleich, Z. Geng, Y. Zhang, and D. Suciu.
+\emph{GeCo: Quality Counterfactual Explanations in Real Time}.
+PVLDB 14(9):1681--1693, 2021.
+\url{https://doi.org/10.14778/3461535.3461555}.
+
+\bibitem{mahajan2020}
+D. Mahajan, C. Tan, and A. Sharma.
+\emph{Preserving Causal Constraints in Counterfactual Explanations for Machine
+Learning Classifiers}.
+arXiv:1912.03277, 2019, revised 2020.
+\url{https://arxiv.org/abs/1912.03277}.
+
+\bibitem{lehuec2011}
+J. C. Le Huec et al.
+\emph{Pelvic parameters: origin and significance}.
+European Spine Journal 20(Suppl.\ 5):S564--S571, 2011.
+\url{https://doi.org/10.1007/s00586-011-1940-1}.
+
+\bibitem{siegler1976}
+R. Siegler. \emph{Balance Scale} [Dataset].
+UCI Machine Learning Repository, 1976.
+\url{https://doi.org/10.24432/C5488X}.
+\end{thebibliography}
+\end{document}

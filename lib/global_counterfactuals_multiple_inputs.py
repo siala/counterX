@@ -7,7 +7,7 @@ Usage:
     result = explainer.solve(time_limit=300)
     modified_network = result["network"]
 
-This implements Section 2 of Paper/paper.tex using DOcplex CP / CP Optimizer.
+This implements Section 2 of Paper/paper/paper.tex using DOcplex CP / CP Optimizer.
 All input rows, biases, and the architecture stay fixed. A single set of ternary
 weights must flip every row's original prediction, and each modified weight
 costs one. Inputs outside the supplied batch are unconstrained.

@@ -1,0 +1,8 @@
+
+
+
+1- counter factuals with different distance, 
+2- Counter factuals with a specific class in mind ? 
+2- counter factuals with many additionnal coinstraints, build front pareto 
+3- counter factuals with groups on fairness, 
+4- Use case 4: what is the distribution of the flips ? mostly class 1 or 0 ? 

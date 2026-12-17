@@ -6,7 +6,7 @@ Usage:
     explainer = GlobalCounterfactualsSingleInput("examples/anneal/anneal.sol", x, verbosity=0)
     result = explainer.solve(time_limit=300)
 
-This implements Section 1 of Paper/paper.tex using DOcplex CP / CP Optimizer.
+This implements Section 1 of Paper/paper/paper.tex using DOcplex CP / CP Optimizer.
 The solution is nn2 JSON: a .sol path, the JSON data itself, or the trained nn2
 network object (e.g. classifier.network_), so nothing has to be written to disk.
 Input features and biases stay fixed. Only binary,
