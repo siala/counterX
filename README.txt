@@ -19,14 +19,19 @@ The counterfactual library itself (lib/) needs only DOcplex, not nn2.
 
 Training classifiers with nn2
 
-examples/1_classifiers/run.sh trains one classifier per key in that folder
-(runners: solver, iterative, heuristic, mlp, logistic_regression, svm and
-decision_tree) on data/streed/anneal.csv with nn2's lib/experiment.py, one
-after another. Each log goes to out_<key name>.log beside the keys. The script
-drops other virtualenvs from PATH and uses counterX's .venv; set PYTHON to
-override the interpreter. Extra options are forwarded to experiment.py. No key
-sets nn2's "solution" option, so no network file is written.
-./examples/1_classifiers/run.sh
+examples/1_classifiers/Balance/run.sh trains seven classifiers on the binarized
+Balance Scale dataset with nn2's lib/experiment.py, one after another. The
+dataset is ../data/balance_scale/balance-scale_bin.csv, in the shared data
+folder outside counterX: 625 rows, 20 one-hot binary features, and three classes
+(Balanced, Left, Right). Every key uses seed 2027 and a stratified 70/30 split.
+See examples/1_classifiers/Balance/README.md for the keys and dataset layout.
+The previous anneal examples are archived in examples/1_classifiers/old/.
+
+Each log goes to out_<key name>.log beside the keys. The script drops other
+virtualenvs from PATH and uses counterX's .venv; set PYTHON to override the
+interpreter. Extra options are forwarded to experiment.py. No key sets nn2's
+"solution" option, so no network file is written.
+./examples/1_classifiers/Balance/run.sh
 
 Full counterfactual pipeline
 
